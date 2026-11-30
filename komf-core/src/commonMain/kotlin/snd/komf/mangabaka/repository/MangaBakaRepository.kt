@@ -63,6 +63,7 @@ import snd.komf.mangabaka.repository.tables.SeriesTagsTable
 import snd.komf.mangabaka.repository.tables.TagsTable
 import snd.komf.mangabaka.repository.tables.TitlesTable
 import snd.komf.model.KomgaSeriesId
+import snd.komf.util.ftsPhrase
 import kotlin.time.Instant
 
 class MangaBakaRepository(private val database: Database) {
@@ -122,7 +123,7 @@ class MangaBakaRepository(private val database: Database) {
                 }
 
                 ftsStatement = connection.prepareStatement(sqlString, false)
-                ftsStatement.set(1, "\"$title\"", TextColumnType())
+                ftsStatement.set(1, ftsPhrase(title), TextColumnType())
                 var statementCurrentIndex = 1
                 types?.forEach { value ->
                     statementCurrentIndex += 1
