@@ -13,6 +13,7 @@ import org.jetbrains.exposed.v1.jdbc.statements.api.JdbcPreparedStatementApi
 import org.jetbrains.exposed.v1.jdbc.statements.jdbc.JdbcResult
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import snd.komf.providers.bookwalker.model.BookWalkerBook
+import snd.komf.util.ftsPhrase
 import snd.komf.providers.bookwalker.model.BookWalkerBookFormat
 import snd.komf.providers.bookwalker.model.BookWalkerBookId
 import snd.komf.providers.bookwalker.model.BookWalkerContentType
@@ -53,8 +54,8 @@ class BookWalkerSeriesRepository(
                 }
 
                 ftsStatement = connection.prepareStatement(sqlString, false)
-                ftsStatement.set(1, "\"$title\"", TextColumnType())
-                ftsStatement.set(2, "\"$title\"", TextColumnType())
+                ftsStatement.set(1, ftsPhrase(title), TextColumnType())
+                ftsStatement.set(2, ftsPhrase(title), TextColumnType())
                 var statementCurrentIndex = 2
                 contentTypes.forEach { type ->
                     statementCurrentIndex += 1
