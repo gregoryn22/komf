@@ -30,7 +30,8 @@ class MetadataPostProcessor(
 
     private val scoreTagName: String?,
     private val originalPublisherTagName: String?,
-    private val publisherTagNames: List<PublisherTagNameConfig>
+    private val publisherTagNames: List<PublisherTagNameConfig>,
+    private val respectBookNumberLock: Boolean = false,
 ) {
 
     fun process(metadata: SeriesAndBookMetadata): SeriesAndBookMetadata {
@@ -132,16 +133,25 @@ class MetadataPostProcessor(
             ?: seriesMetadata.titles.firstOrNull()?.name
             ?: "unknown"
 
-        books.entries
-            .mapNotNull { (book, meta) -> meta?.numberSort?.let { it to book.name } }
-            .groupBy({ it.first }, { it.second })
-            .forEach { (number, names) ->
-                if (names.size > 1) {
-                    logger.warn {
-                        "Sort conflict in \"$seriesTitle\": sort number $number assigned to multiple books: ${names.joinToString()}"
-                    }
+        val conflicts = sortConflicts(books)
+        if (conflicts.isNotEmpty()) {
+            logger.warn {
+                val examples = conflicts.entries.take(3).joinToString { (number, names) ->
+                    "$number (${names.take(3).joinToString()})"
                 }
+                "Sort conflict in \"$seriesTitle\": ${conflicts.size} duplicate sort numbers. Examples: $examples"
             }
+        }
+    }
+
+    internal fun sortConflicts(books: Map<MediaServerBook, BookMetadata?>): Map<Double, List<String>> {
+        return books.entries.mapNotNull { (book, meta) ->
+            if (book.deleted) return@mapNotNull null
+            val locked = respectBookNumberLock && book.metadata.numberSortLock
+            val proposed = meta?.numberSort.takeUnless { locked }
+            val effective = proposed ?: book.metadata.numberSort?.toDoubleOrNull()
+            effective?.let { it to book.name }
+        }.groupBy({ it.first }, { it.second }).filterValues { it.size > 1 }
     }
 
     private fun chooseSeriesTitle(series: SeriesMetadata): SeriesTitle? {

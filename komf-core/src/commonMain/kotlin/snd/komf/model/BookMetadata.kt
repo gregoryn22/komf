@@ -14,7 +14,7 @@ data class BookMetadata(
     val title: String? = null,
     val summary: String? = null,
     val number: BookRange? = null,
-    val numberSort: Double? = null,
+    val numberSort: Double? = number?.start,
     val releaseDate: LocalDate? = null,
     val authors: List<Author> = emptyList(),
     val tags: Set<String> = emptySet(),

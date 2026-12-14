@@ -60,7 +60,7 @@ class MangaBakaMetadataProvider(
 
     override suspend fun getSeriesCover(seriesId: ProviderSeriesId): Image? {
         val id = seriesId.toMangaBakaId()
-        val series = cache.get(id) { dataSource.getSeries(id) }
+        val series = findSeries(id) ?: return null
         return fetchCover(series)
     }
 
@@ -89,7 +89,12 @@ class MangaBakaMetadataProvider(
 
     // a pasted series url is an explicit pick, so media type filters are intentionally not applied
     private suspend fun searchById(id: MangaBakaSeriesId): Collection<SeriesSearchResult> {
-        val series = try {
+        val series = findSeries(id) ?: return emptyList()
+        return listOf(metadataMapper.toSeriesSearchResult(series))
+    }
+
+    private suspend fun findSeries(id: MangaBakaSeriesId): MangaBakaSeries? {
+        return try {
             cache.get(id) { dataSource.getSeries(id) }
         } catch (e: ClientRequestException) {
             if (e.response.status != HttpStatusCode.NotFound) throw e
@@ -98,12 +103,6 @@ class MangaBakaMetadataProvider(
             // local database has no row for this id
             null
         }
-
-        if (series == null) {
-            logger.warn { "MangaBaka series $id not found" }
-            return emptyList()
-        }
-        return listOf(metadataMapper.toSeriesSearchResult(series))
     }
 
     override suspend fun matchSeriesMetadata(matchQuery: MatchQuery): ProviderSeriesMetadata? {

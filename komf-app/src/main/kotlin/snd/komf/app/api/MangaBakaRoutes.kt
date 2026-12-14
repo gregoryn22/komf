@@ -107,8 +107,8 @@ class MangaBakaRoutes(
 
     private suspend fun RoutingContext.getCover() {
         val seriesId = MangaBakaSeriesId(call.parameters.getOrFail("seriesId").toLong())
-        val series = mangaBakaRepository.first().get(seriesId)
-        val coverLink = series.cover.x350?.x1
+        val series = mangaBakaRepository.first().findById(seriesId)
+        val coverLink = series?.cover?.x350?.x1
         if (coverLink == null) {
             call.respond(HttpStatusCode.NotFound)
             return

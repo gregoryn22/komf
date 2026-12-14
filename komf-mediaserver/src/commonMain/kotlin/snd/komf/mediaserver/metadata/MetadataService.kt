@@ -10,7 +10,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
 import snd.komf.mediaserver.MediaServerClient
@@ -105,7 +105,7 @@ class MetadataService(
         providerSeriesId: ProviderSeriesId,
         edition: String?
     ): MetadataJobId {
-        val jobId = launchJob(seriesId) { eventFlow ->
+        val job = launchJob(seriesId) { eventFlow ->
             val series = mediaServerClient.getSeries(seriesId)
             val books = mediaServerClient.getBooks(seriesId)
             val seriesTitle = series.metadata.title.ifBlank { series.name }
@@ -138,7 +138,7 @@ class MetadataService(
             )
             logger.info { "finished metadata update of series \"${seriesTitle}\" ${series.id}" }
         }
-        return jobId
+        return job.id
     }
 
     fun matchLibraryMetadata(libraryId: MediaServerLibraryId) {
@@ -148,27 +148,26 @@ class MetadataService(
             do {
                 val page = mediaServerClient.getSeries(libraryId, pageNumber)
                 page.content.forEach {
-                    runCatching {
-                        jobTracker.getMetadataJobEvents(matchSeriesMetadata(it.id))
-                            ?.takeWhile { it !is CompletionEvent }
-                            ?.collect()
+                    try {
+                        if (startMatch(it.id).events.hadScanErrors()) errorCount++
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        logger.error(e) { "Failed to match series ${it.id}" }
+                        errorCount++
                     }
-                        .onFailure {
-                            logger.error(it) { }
-                            errorCount += 1
-                        }
                 }
                 pageNumber++
             } while (page.pageNumber != page.totalPages && page.content.isNotEmpty())
-            logger.info { "Finished library scan. Encountered $errorCount errors" }
+            logger.info { "Finished library scan. $errorCount series encountered errors" }
         }
     }
 
-    fun matchSeriesMetadata(
-        seriesId: MediaServerSeriesId,
-    ): MetadataJobId {
+    fun matchSeriesMetadata(seriesId: MediaServerSeriesId): MetadataJobId = startMatch(seriesId).id
 
-        val jobId = launchJob(seriesId) { eventFlow ->
+    private fun startMatch(seriesId: MediaServerSeriesId): RunningMatch {
+
+        val job = launchJob(seriesId) { eventFlow ->
             val series = mediaServerClient.getSeries(seriesId)
             val books = mediaServerClient.getBooks(seriesId)
             val seriesTitle = series.metadata.title.ifBlank { series.name }
@@ -238,7 +237,7 @@ class MetadataService(
             logger.info { "finished metadata update of series \"${seriesTitle}\" ${series.id}" }
         }
 
-        return jobId
+        return job
     }
 
     private suspend fun matchSeries(
@@ -446,10 +445,12 @@ class MetadataService(
 
     }
 
+    private data class RunningMatch(val id: MetadataJobId, val events: Flow<MetadataJobEvent>)
+
     private fun launchJob(
         seriesId: MediaServerSeriesId,
         block: suspend (eventFlow: MutableSharedFlow<MetadataJobEvent>) -> Unit
-    ): MetadataJobId {
+    ): RunningMatch {
         val eventFlow = MutableSharedFlow<MetadataJobEvent>(
             replay = Int.MAX_VALUE,
             onBufferOverflow = BufferOverflow.DROP_OLDEST
@@ -494,7 +495,7 @@ class MetadataService(
             }
         }
 
-        return jobId
+        return RunningMatch(jobId, eventFlow)
     }
 
 
@@ -553,4 +554,13 @@ internal suspend fun describeProviderError(cause: Throwable?): String {
         }
     }
     return "${cause::class.simpleName}: ${cause.message}"
+}
+
+// Keep collecting after a recoverable provider failure so the next series waits for this one.
+internal suspend fun Flow<MetadataJobEvent>.hadScanErrors(): Boolean {
+    var failed = false
+    takeWhile { it !is CompletionEvent }.collect {
+        if (it is ProviderErrorEvent || it is ProcessingErrorEvent) failed = true
+    }
+    return failed
 }

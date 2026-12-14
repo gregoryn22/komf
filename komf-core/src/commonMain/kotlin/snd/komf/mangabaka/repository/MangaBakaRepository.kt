@@ -89,9 +89,33 @@ class MangaBakaRepository(private val database: Database) {
     }
 
 
-    fun get(id: MangaBakaSeriesId): MangaBakaSeries {
+    fun get(id: MangaBakaSeriesId): MangaBakaSeries = findById(id)
+        ?: throw NoSuchElementException(
+            "MangaBaka series ${id.value} is unavailable. Refresh the catalog or re-identify the series."
+        )
+
+    fun findById(id: MangaBakaSeriesId): MangaBakaSeries? {
         return transaction(database) {
-            SeriesTable.selectAll().where { SeriesTable.id.eq(id.value) }.mapToBakaModel().first()
+            fun lookup(key: Long) =
+                SeriesTable.selectAll().where { SeriesTable.id.eq(key) }.mapToBakaModel().firstOrNull()
+
+            val available = exec("SELECT 1 FROM sqlite_master WHERE name = 'series'") { it.next() }
+            if (available != true) return@transaction null
+            lookup(id.value)?.let { return@transaction it }
+            // Older snapshots have no redirects until their first successful refresh.
+            val redirects = exec("SELECT 1 FROM sqlite_master WHERE name = 'series_redirects'") { it.next() }
+            if (redirects == true) {
+                val seen = mutableSetOf(id.value)
+                var key = id.value
+                while (true) {
+                    key = exec("SELECT target FROM series_redirects WHERE id = $key") {
+                        if (it.next()) it.getLong(1) else null
+                    } ?: break
+                    if (!seen.add(key)) break
+                    lookup(key)?.let { return@transaction it }
+                }
+            }
+            null
         }
     }
 
@@ -166,16 +190,25 @@ class MangaBakaRepository(private val database: Database) {
 
     fun findAllLinked(ids: List<KomgaSeriesId>): List<MangaBakaLinkedSeries> {
         return transaction(database) {
-            KomgaSeriesTable
+            val linked = KomgaSeriesTable
                 .join(
                     otherTable = SeriesTable,
-                    joinType = JoinType.LEFT,
+                    joinType = JoinType.INNER,
                     onColumn = KomgaSeriesTable.mangaBakaId,
                     otherColumn = SeriesTable.id,
                 )
                 .selectAll()
                 .where { KomgaSeriesTable.komgaId.inList(ids.map { it.value }) }
                 .mapToLinkedModel()
+            val missing = ids.map { it.value }.toSet() - linked.map { it.komgaId.value }.toSet()
+            if (missing.isEmpty()) return@transaction linked
+            // Keep the saved ID intact even when the archive redirects it to a new series.
+            val unresolved = KomgaSeriesTable.selectAll().where { KomgaSeriesTable.komgaId.inList(missing) }.toList()
+            linked + unresolved.mapNotNull { row ->
+                findById(MangaBakaSeriesId(row[KomgaSeriesTable.mangaBakaId]))?.let {
+                    MangaBakaLinkedSeries(KomgaSeriesId(row[KomgaSeriesTable.komgaId]), it)
+                }
+            }
         }
     }
 

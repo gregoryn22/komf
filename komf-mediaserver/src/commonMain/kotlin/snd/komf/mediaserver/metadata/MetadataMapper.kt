@@ -35,9 +35,10 @@ class MetadataMapper(private val respectBookNumberLock: Boolean = false) {
                 getIfNotLockedOrEmpty(bookMetadata?.number?.toString(), numberLock)
             else bookMetadata?.number?.toString()
 
+            val sort = bookMetadata?.numberSort
             val numberSort = if (respectBookNumberLock)
-                getIfNotLockedOrEmpty(bookMetadata?.number?.start, numberSortLock)
-            else bookMetadata?.number?.start
+                getIfNotLockedOrEmpty(sort, numberSortLock)
+            else sort
 
             MediaServerBookMetadataUpdate(
                 title = getIfNotLockedOrEmpty(bookMetadata?.title, titleLock),
@@ -54,7 +55,7 @@ class MetadataMapper(private val respectBookNumberLock: Boolean = false) {
 
                 // lock if number is not null; do not unlock if was locked
                 numberLock = numberLock || bookMetadata?.number != null,
-                numberSortLock = numberSortLock || bookMetadata?.numberSort != null,
+                numberSortLock = numberSortLock || numberSort != null,
             )
         }
     }
@@ -70,7 +71,7 @@ class MetadataMapper(private val respectBookNumberLock: Boolean = false) {
                 status = getIfNotLockedOrEmpty(patch.status, statusLock),
                 title = getIfNotLockedOrEmpty(patch.title, titleLock),
                 titleSort = getIfNotLockedOrEmpty(patch.title, titleSortLock),
-                alternativeTitles = getIfNotLockedOrEmpty(patch.titles.filter { it != patch.title }, titleSortLock),
+                alternativeTitles = getIfNotLockedOrEmpty(patch.titles.filter { it != patch.title }, alternativeTitlesLock),
                 summary = getIfNotLockedOrEmpty(patch.summary, summaryLock),
                 publisher = getIfNotLockedOrEmpty(patch.publisher?.name, publisherLock),
                 alternativePublishers = getIfNotLockedOrEmpty(

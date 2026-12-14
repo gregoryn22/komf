@@ -5,6 +5,10 @@ import snd.komf.mediaserver.model.MediaServerBookId
 import snd.komf.mediaserver.model.MediaServerBookMetadata
 import snd.komf.mediaserver.model.MediaServerLibraryId
 import snd.komf.mediaserver.model.MediaServerSeriesId
+import snd.komf.mediaserver.model.MediaServerSeriesMetadata
+import snd.komf.model.SeriesMetadata
+import snd.komf.model.SeriesStatus
+import snd.komf.model.SeriesTitle
 import snd.komf.model.BookMetadata
 import snd.komf.model.BookRange
 import kotlin.test.Test
@@ -81,5 +85,42 @@ class MetadataMapperTest {
         val resultSortLocked = mapper.toBookMetadataUpdate(bookMetadata, null, book(numberLock = false, numberSortLock = true))
         assertEquals("5", resultSortLocked.number)
         assertNull(resultSortLocked.numberSort)
+    }
+
+    @Test
+    fun `sort field is independent of display number`() {
+        val mapper = MetadataMapper(true)
+        val patch = bookMetadata.copy(numberSort = 8.25)
+        assertEquals(8.25, mapper.toBookMetadataUpdate(patch, null, book()).numberSort)
+        val displayOnly = mapper.toBookMetadataUpdate(patch.copy(numberSort = null), null, book())
+        assertNull(displayOnly.numberSort)
+        assertEquals(false, displayOnly.numberSortLock)
+        val sortOnly = mapper.toBookMetadataUpdate(patch.copy(number = null), null, book())
+        assertEquals(8.25, sortOnly.numberSort)
+        assertNull(sortOnly.number)
+        assertEquals(true, sortOnly.numberSortLock)
+        assertNull(mapper.toBookMetadataUpdate(patch, null, book(numberSortLock = true)).numberSort)
+    }
+
+    @Test
+    fun `alternative title and sort title locks are independent`() {
+        val series = MediaServerSeriesMetadata(
+            status = SeriesStatus.ONGOING, title = "A", titleSort = "A", alternativeTitles = emptyList(),
+            summary = "", readingDirection = null, publisher = null, alternativePublishers = emptySet(),
+            ageRating = null, language = null, genres = emptyList(), tags = emptyList(), totalBookCount = null,
+            authors = emptyList(), releaseYear = null, links = emptyList(), statusLock = false,
+            titleLock = false, titleSortLock = false, alternativeTitlesLock = true, summaryLock = false,
+            readingDirectionLock = false, publisherLock = false, ageRatingLock = false, languageLock = false,
+            genresLock = false, tagsLock = false, totalBookCountLock = false, authorsLock = false,
+            releaseYearLock = false, linksLock = false
+        )
+        val patch = SeriesMetadata(title = SeriesTitle("Main", null, "en"), titles = listOf(SeriesTitle("Alt", null, "en")))
+        val mapper = MetadataMapper()
+        val locked = mapper.toSeriesMetadataUpdate(patch, series)
+        assertNull(locked.alternativeTitles)
+        assertEquals(patch.title, locked.titleSort)
+        val unlocked = mapper.toSeriesMetadataUpdate(patch, series.copy(alternativeTitlesLock = false, titleSortLock = true))
+        assertEquals(patch.titles, unlocked.alternativeTitles)
+        assertNull(unlocked.titleSort)
     }
 }

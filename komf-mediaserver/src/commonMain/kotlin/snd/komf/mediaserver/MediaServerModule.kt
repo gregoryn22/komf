@@ -336,7 +336,8 @@ class MediaServerModule(
 
             scoreTagName = config.postProcessing.scoreTagName,
             originalPublisherTagName = config.postProcessing.originalPublisherTagName,
-            publisherTagNames = config.postProcessing.publisherTagNames
+            publisherTagNames = config.postProcessing.publisherTagNames,
+            respectBookNumberLock = config.postProcessing.respectBookNumberLock,
         )
 
         return MetadataUpdater(

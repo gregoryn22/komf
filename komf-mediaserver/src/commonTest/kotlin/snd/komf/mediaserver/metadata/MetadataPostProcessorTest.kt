@@ -47,7 +47,7 @@ class MetadataPostProcessorTest {
         )
     )
 
-    private fun processor(libraryType: MediaType) = MetadataPostProcessor(
+    private fun processor(libraryType: MediaType, respectLocks: Boolean = false) = MetadataPostProcessor(
         libraryType = libraryType,
         seriesTitle = false,
         seriesTitleLanguage = null,
@@ -60,6 +60,7 @@ class MetadataPostProcessorTest {
         scoreTagName = null,
         originalPublisherTagName = null,
         publisherTagNames = emptyList(),
+        respectBookNumberLock = respectLocks,
     )
 
     private fun orderedNumber(libraryType: MediaType, name: String): BookMetadata? {
@@ -82,5 +83,15 @@ class MetadataPostProcessorTest {
         val result = orderedNumber(MediaType.MANGA, "Title v03")
         assertEquals(3.0, result?.numberSort)
         assertEquals(BookRange(3.0), result?.number)
+    }
+
+    @Test
+    fun `sort diagnostics use effective locked values and skip deleted books`() {
+        val first = book("a")
+        val locked = book("b").copy(metadata = first.metadata.copy(numberSortLock = true))
+        val books = mapOf(first to BookMetadata(numberSort = 2.0), locked to BookMetadata(numberSort = 2.0),
+            book("c").copy(deleted = true) to BookMetadata(numberSort = 2.0))
+        assertEquals(listOf("a", "b"), processor(MediaType.MANGA).sortConflicts(books)[2.0])
+        assertEquals(emptyMap(), processor(MediaType.MANGA, true).sortConflicts(books))
     }
 }

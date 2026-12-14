@@ -1,7 +1,5 @@
 package snd.komf
 
-import com.zaxxer.hikari.HikariConfig
-import com.zaxxer.hikari.HikariDataSource
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpRequestRetry
 import io.ktor.client.plugins.UserAgent
@@ -108,16 +106,12 @@ class CoreModule(
 
         val config = SQLiteConfig().apply {
             enforceForeignKeys(true)
-            setJournalMode(SQLiteConfig.JournalMode.DELETE)
-            busyTimeout = 5_000
+            setJournalMode(SQLiteConfig.JournalMode.WAL)
+            busyTimeout = 30_000
         }
-        val datasource = HikariDataSource(
-            HikariConfig().apply {
-                dataSource = SQLiteDataSource(config).apply { url = "jdbc:sqlite:${file}" }
-                poolName = "mangabaka db pool"
-                maximumPoolSize = 1
-            }
-        )
+        // Give each transaction its own connection. Readers can use the previous WAL
+        // snapshot during a refresh and closing the writer always detaches import_db.
+        val datasource = SQLiteDataSource(config).apply { url = "jdbc:sqlite:$file" }
         Flyway(
             Flyway.configure(CoreModule::class.java.classLoader)
                 .loggers("slf4j")

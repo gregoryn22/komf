@@ -24,16 +24,15 @@ import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
 import org.apache.commons.io.IOUtils
 import org.jetbrains.exposed.v1.core.eq
-import org.jetbrains.exposed.v1.exceptions.ExposedSQLException
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.SchemaUtils
 import org.jetbrains.exposed.v1.jdbc.SchemaUtils.sortTablesByReferences
 import org.jetbrains.exposed.v1.jdbc.batchInsert
-import org.jetbrains.exposed.v1.jdbc.exists
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.suspendTransaction
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.jetbrains.exposed.v1.jdbc.upsert
+import snd.komf.mangabaka.model.MangaBakaSeriesTag
 import snd.komf.mangabaka.model.MangaBakaImportMetadata
 import snd.komf.mangabaka.repository.tables.ArtistsTable
 import snd.komf.mangabaka.repository.tables.AuthorsTable
@@ -51,6 +50,9 @@ import snd.komf.model.DownloadProgress.FinishedEvent
 import snd.komf.model.DownloadProgress.ProgressEvent
 import java.io.BufferedInputStream
 import java.nio.file.Path
+import java.security.DigestOutputStream
+import java.security.MessageDigest
+import java.util.HexFormat
 import kotlin.io.path.absolutePathString
 import kotlin.io.path.deleteIfExists
 import kotlin.io.path.inputStream
@@ -103,13 +105,12 @@ class MangaBakaDbDownloader(
 
             databaseArchiveFile.deleteIfExists()
 
-            downloadDatabaseArchive()
+            downloadDatabaseArchive(newChecksum)
             extractDatabaseFile()
-            prepareTables()
-            importTags()
-            importData()
-            createSearchIndex()
-            saveDbMetadata(MangaBakaImportMetadata(Clock.System.now(), newChecksum))
+            progressFlow.emit(ProgressEvent(0, 0, "downloading tags"))
+            importCatalog(mangaBakaDatabase, databaseImportFile, mangaBakaApi.getTags(), newChecksum) {
+                progressFlow.emit(ProgressEvent(0, 0, it))
+            }
 
             databaseArchiveFile.deleteIfExists()
             databaseImportFile.deleteIfExists()
@@ -128,14 +129,15 @@ class MangaBakaDbDownloader(
         }
     }
 
-    private suspend fun downloadDatabaseArchive() {
+    private suspend fun downloadDatabaseArchive(checksum: String) {
         progressFlow.emit(ProgressEvent(0, 0, databaseUrl))
         ktor.prepareGet(databaseUrl).execute { response ->
             val length = response.headers["Content-Length"]?.toLong() ?: 0L
             progressFlow.emit(ProgressEvent(length, 0, databaseUrl))
             val channel = response.bodyAsChannel().counted()
 
-            databaseArchiveFile.outputStream().buffered().use { outputStream ->
+            val digest = MessageDigest.getInstance("SHA-1")
+            DigestOutputStream(databaseArchiveFile.outputStream().buffered(), digest).use { outputStream ->
                 while (!channel.isClosedForRead) {
                     val packet = channel.readRemaining(DOWNLOAD_BUFFER_SIZE)
                     while (!packet.exhausted()) {
@@ -145,6 +147,7 @@ class MangaBakaDbDownloader(
                 }
                 outputStream.flush()
             }
+            verifyArchiveChecksum(checksum, digest.digest())
         }
     }
 
@@ -153,249 +156,9 @@ class MangaBakaDbDownloader(
         TarArchiveInputStream(GzipCompressorInputStream(BufferedInputStream(databaseArchiveFile.inputStream())))
             .use { archiveStream ->
                 // take only first entry
-                archiveStream.nextEntry
-                IOUtils.copyLarge(archiveStream, databaseImportFile.outputStream())
+                check(archiveStream.nextEntry?.isFile == true) { "Missing catalog in MangaBaka archive" }
+                databaseImportFile.outputStream().use { IOUtils.copyLarge(archiveStream, it) }
             }
-    }
-
-    private suspend fun prepareTables() {
-        suspendTransaction(mangaBakaDatabase) {
-            val tables = sortTablesByReferences(
-                listOf(
-                    ArtistsTable,
-                    AuthorsTable,
-                    LinksTable,
-                    PublishersTable,
-                    RelationshipsTable,
-                    SeriesTable,
-                    SeriesTagsTable,
-                    TagsTable,
-                    TitlesTable
-                )
-            ).toTypedArray()
-
-
-            if (tables.any { it.exists() }) progressFlow.emit(ProgressEvent(0, 0, "dropping old data tables"))
-            exec("DROP TABLE IF EXISTS titles_fts;")
-            SchemaUtils.drop(*tables, inBatch = true)
-
-            progressFlow.emit(ProgressEvent(0, 0, "creating new data tables"))
-            execInBatch(SchemaUtils.createStatements(*tables))
-        }
-        transaction(mangaBakaDatabase) {
-            connection.autoCommit = true
-            exec("VACUUM")
-            connection.autoCommit = false
-
-        }
-    }
-
-    private suspend fun importData() {
-        progressFlow.emit(ProgressEvent(0, 0, "importing database"))
-        try {
-            suspendTransaction(mangaBakaDatabase) {
-                exec("ATTACH DATABASE '${databaseImportFile.absolutePathString()}' AS import_db;")
-            }
-        } catch (_: ExposedSQLException) {
-            // ignore
-        }
-        suspendTransaction(mangaBakaDatabase) {
-            progressFlow.emit(ProgressEvent(0, 0, "importing series"))
-            exec(
-                """
-                        INSERT INTO series SELECT
-                            import.id,
-                            UPPER(import.type),
-                            import.rating,
-                            UPPER(import.status),
-                            import.description,
-                            import.content_rating,
-                            import.has_anime,
-                            import.anime_start,
-                            import.anime_end,
-                            import.is_licensed,
-                            import.total_chapters,
-                            import.final_volume,
-                            import.published_start_date,
-                            import.published_start_date_is_estimated,
-                            import.published_end_date,
-                            import.published_end_date_is_estimated,
-                            import.original_language,
-                            UPPER(import.state),
-                            import.merged_with,
-                            import.last_updated_at,
-                            import.canonical_url,
-                            import.cover_raw_url,
-                            import.cover_raw_size,
-                            import.cover_raw_width,
-                            import.cover_raw_height,
-                            import.cover_raw_format,
-                            import.cover_raw_blurhash,
-                            import.cover_raw_thumbhash,
-                            import.cover_x350_x1,
-                            import.source_kitsu_id,
-                            import.source_kitsu_rating,
-                            import.source_kitsu_rating_normalized,
-                            import.source_anilist_id,
-                            import.source_anilist_rating,
-                            import.source_anilist_rating_normalized,
-                            import.source_shikimori_id,
-                            import.source_shikimori_rating,
-                            import.source_shikimori_rating_normalized,
-                            import.source_anime_planet_id,
-                            import.source_anime_planet_rating,
-                            import.source_anime_planet_rating_normalized,
-                            import.source_manga_updates_id,
-                            import.source_manga_updates_rating,
-                            import.source_manga_updates_rating_normalized,
-                            import.source_my_anime_list_id,
-                            import.source_my_anime_list_rating,
-                            import.source_my_anime_list_rating_normalized,
-                            import.source_anime_news_network_id,
-                            import.source_anime_news_network_rating,
-                            import.source_anime_news_network_rating_normalized
-                            FROM import_db.series as import WHERE import.state = 'active';
-                    """
-            )
-            progressFlow.emit(ProgressEvent(0, 0, "importing artists"))
-            exec(
-                """
-                        INSERT INTO artists SELECT import.id, json_each.value
-                        FROM import_db.series as import, json_each(import.artists) WHERE import.state = 'active';
-                    """
-            )
-            progressFlow.emit(ProgressEvent(0, 0, "importing authors"))
-            exec(
-                """
-                        INSERT INTO authors SELECT import.id, json_each.value
-                        FROM import_db.series as import, json_each(import.authors) WHERE import.state = 'active';
-                    """
-            )
-            progressFlow.emit(ProgressEvent(0, 0, "importing links"))
-            exec(
-                """
-                        INSERT INTO links SELECT 
-                            import.id,
-                            json_each.value ->> '$.name',
-                            json_each.value ->> '$.name_display',
-                            json_each.value ->> '$.language',
-                            UPPER(json_each.value ->> '$.type'),
-                            json_each.value ->> '$.url',
-                            json_each.value ->> '$.id'
-                        FROM import_db.series as import, json_each(import.links_v2) WHERE import.state = 'active';
-                    """
-            )
-            progressFlow.emit(ProgressEvent(0, 0, "importing publishers"))
-            exec(
-                """
-                        INSERT INTO publishers SELECT 
-                            import.id,
-                            json_each.value ->> '$.name',
-                            json_each.value ->> '$.type',
-                            json_each.value ->> '$.note'
-                        FROM import_db.series as import, json_each(import.publishers) WHERE import.state = 'active';
-                    """
-            )
-
-            progressFlow.emit(ProgressEvent(0, 0, "importing relationships"))
-            exec(
-                """
-                        INSERT INTO relationships SELECT 
-                            import.id,
-                            UPPER(json_each.value ->> '$.chronology'),
-                            json_each.value ->> '$.is_manual',
-                            json_each.value ->> '$.note',
-                            UPPER(json_each.value ->> '$.relation_type'),
-                            json_each.value ->> '$.id'
-                        FROM import_db.series as import, json_each(import.relationships_v2) WHERE import.state = 'active';
-                    """
-            )
-
-            progressFlow.emit(ProgressEvent(0, 0, "importing titles"))
-            exec(
-                """
-                        INSERT INTO titles SELECT 
-                            import.id,
-                            json_each.value ->> '$.title',
-                            json_each.value ->> '$.language',
-                            json_each.value ->> '$.traits',
-                            json_each.value ->> '$.is_primary',
-                            json_each.value ->> '$.note'
-                        FROM import_db.series as import, json_each(import.titles) WHERE import.state = 'active';
-                    """
-            )
-
-            progressFlow.emit(ProgressEvent(0, 0, "importing tags"))
-            exec(
-                """
-                        INSERT INTO series_tags SELECT 
-                            import.id,
-                            json_each.value ->> '$.id',
-                            json_each.value ->> '$.is_spoiler',
-                            json_each.value ->> '$.is_explicit',
-                            json_each.value ->> '$.implied_by_tag_ids',
-                            UPPER(json_each.value ->> '$.weight')
-                        FROM import_db.series as import, json_each(import.tags_v2) WHERE import.state = 'active';
-                    """
-            )
-        }
-        try {
-            suspendTransaction(mangaBakaDatabase) {
-                exec("DETACH DATABASE import_db;")
-            }
-        } catch (_: ExposedSQLException) {
-            // ignore
-        }
-    }
-
-    private suspend fun createSearchIndex() {
-        progressFlow.emit(ProgressEvent(0, 0, "creating search index"))
-        transaction(mangaBakaDatabase) {
-            exec(
-                """
-                    CREATE VIRTUAL TABLE titles_fts USING fts5
-                    (
-                        id,
-                        title,
-                        type,
-                        tokenize = 'trigram'
-                    );
-                """.trimIndent()
-            )
-
-            exec(
-                """
-                    INSERT INTO titles_fts
-                    SELECT t.id, t.title, s.type
-                    FROM titles as t
-                             LEFT JOIN series as s on t.id = s.id;
-                """.trimIndent()
-            )
-        }
-    }
-
-    private suspend fun importTags() {
-        progressFlow.emit(ProgressEvent(0, 0, "importing tags"))
-        val allTags = mangaBakaApi.getTags()
-        transaction(mangaBakaDatabase) {
-            TagsTable.batchInsert(
-                data = allTags,
-                ignore = false,
-                shouldReturnGeneratedValues = false
-            ) { tag ->
-                this[TagsTable.id] = tag.id.value
-                this[TagsTable.contentRating] = tag.contentRating.name
-                this[TagsTable.description] = tag.description
-                this[TagsTable.isSpoiler] = tag.isSpoiler ?: false
-                this[TagsTable.level] = tag.level
-                this[TagsTable.name] = tag.name
-                this[TagsTable.namePath] = tag.namePath
-                this[TagsTable.parentId] = tag.parentId?.value
-                this[TagsTable.seriesCount] = tag.seriesCount
-                this[TagsTable.isGenre] = tag.isGenre
-                this[TagsTable.mergedWith] = tag.mergedWith
-            }
-        }
     }
 
     private suspend fun getDbMetadata(): MangaBakaImportMetadata? {
@@ -412,17 +175,244 @@ class MangaBakaDbDownloader(
             else MangaBakaImportMetadata(timestamp, checksum)
         }
     }
+}
 
-    private suspend fun saveDbMetadata(metadata: MangaBakaImportMetadata) {
-        transaction(mangaBakaDatabase) {
-            ImportMetadataTable.upsert {
-                it[ImportMetadataTable.key] = "download_date"
-                it[ImportMetadataTable.value] = metadata.timestamp.toString()
-            }
-            ImportMetadataTable.upsert {
-                it[ImportMetadataTable.key] = "checksum"
-                it[ImportMetadataTable.value] = metadata.checksum
-            }
+internal fun verifyArchiveChecksum(checksum: String, digest: ByteArray) {
+    val expected = checksum.trim().takeWhile { !it.isWhitespace() }
+    check(expected.equals(HexFormat.of().formatHex(digest), ignoreCase = true)) {
+        "MangaBaka archive checksum mismatch. Keeping the previous catalog."
+    }
+}
+
+// All DDL, rows, search index and checksum commit together. Never use SchemaUtils.drop
+// here as it can commit the transaction before the replacement catalog is ready.
+internal suspend fun importCatalog(
+    database: Database,
+    file: Path,
+    allTags: List<MangaBakaSeriesTag>,
+    checksum: String,
+    progress: suspend (String) -> Unit = {},
+) {
+    require(allTags.isNotEmpty()) { "Empty MangaBaka tag response" }
+    suspendTransaction(database) {
+        maxAttempts = 1
+        val source = file.absolutePathString().replace("'", "''")
+        exec("ATTACH DATABASE '$source' AS import_db")
+        val tables = sortTablesByReferences(
+            listOf(
+                ArtistsTable,
+                AuthorsTable,
+                LinksTable,
+                PublishersTable,
+                RelationshipsTable,
+                SeriesTable,
+                SeriesTagsTable,
+                TagsTable,
+                TitlesTable
+            )
+        ).toTypedArray()
+        progress("preparing catalog")
+        exec("DROP TABLE IF EXISTS main.titles_fts")
+        tables.reversed().forEach { exec("DROP TABLE IF EXISTS main.${it.tableName}") }
+        execInBatch(SchemaUtils.createStatements(*tables))
+        exec("CREATE TABLE IF NOT EXISTS series_redirects (id INTEGER PRIMARY KEY, target INTEGER NOT NULL)")
+        exec("DELETE FROM series_redirects")
+        exec(
+            """INSERT INTO series_redirects SELECT id, merged_with FROM import_db.series
+               WHERE merged_with IS NOT NULL AND state != 'active'"""
+        )
+
+        TagsTable.batchInsert(
+            data = allTags,
+            ignore = false,
+            shouldReturnGeneratedValues = false
+        ) { tag ->
+            this[TagsTable.id] = tag.id.value
+            this[TagsTable.contentRating] = tag.contentRating.name
+            this[TagsTable.description] = tag.description
+            this[TagsTable.isSpoiler] = tag.isSpoiler ?: false
+            this[TagsTable.level] = tag.level
+            this[TagsTable.name] = tag.name
+            this[TagsTable.namePath] = tag.namePath
+            this[TagsTable.parentId] = tag.parentId?.value
+            this[TagsTable.seriesCount] = tag.seriesCount
+            this[TagsTable.isGenre] = tag.isGenre
+            this[TagsTable.mergedWith] = tag.mergedWith
+        }
+        progress("importing series")
+        exec(
+            """
+                    INSERT INTO series SELECT
+                        import.id,
+                        UPPER(import.type),
+                        import.rating,
+                        UPPER(import.status),
+                        import.description,
+                        import.content_rating,
+                        import.has_anime,
+                        import.anime_start,
+                        import.anime_end,
+                        import.is_licensed,
+                        import.total_chapters,
+                        import.final_volume,
+                        import.published_start_date,
+                        import.published_start_date_is_estimated,
+                        import.published_end_date,
+                        import.published_end_date_is_estimated,
+                        import.original_language,
+                        UPPER(import.state),
+                        import.merged_with,
+                        import.last_updated_at,
+                        import.canonical_url,
+                        import.cover_raw_url,
+                        import.cover_raw_size,
+                        import.cover_raw_width,
+                        import.cover_raw_height,
+                        import.cover_raw_format,
+                        import.cover_raw_blurhash,
+                        import.cover_raw_thumbhash,
+                        import.cover_x350_x1,
+                        import.source_kitsu_id,
+                        import.source_kitsu_rating,
+                        import.source_kitsu_rating_normalized,
+                        import.source_anilist_id,
+                        import.source_anilist_rating,
+                        import.source_anilist_rating_normalized,
+                        import.source_shikimori_id,
+                        import.source_shikimori_rating,
+                        import.source_shikimori_rating_normalized,
+                        import.source_anime_planet_id,
+                        import.source_anime_planet_rating,
+                        import.source_anime_planet_rating_normalized,
+                        import.source_manga_updates_id,
+                        import.source_manga_updates_rating,
+                        import.source_manga_updates_rating_normalized,
+                        import.source_my_anime_list_id,
+                        import.source_my_anime_list_rating,
+                        import.source_my_anime_list_rating_normalized,
+                        import.source_anime_news_network_id,
+                        import.source_anime_news_network_rating,
+                        import.source_anime_news_network_rating_normalized
+                        FROM import_db.series as import WHERE import.state = 'active';
+                """
+        )
+        progress("importing artists")
+        exec(
+            """
+                    INSERT INTO artists SELECT import.id, json_each.value
+                    FROM import_db.series as import, json_each(import.artists) WHERE import.state = 'active';
+                """
+        )
+        progress("importing authors")
+        exec(
+            """
+                    INSERT INTO authors SELECT import.id, json_each.value
+                    FROM import_db.series as import, json_each(import.authors) WHERE import.state = 'active';
+                """
+        )
+        progress("importing links")
+        exec(
+            """
+                    INSERT INTO links SELECT
+                        import.id,
+                        json_each.value ->> '$.name',
+                        json_each.value ->> '$.name_display',
+                        json_each.value ->> '$.language',
+                        UPPER(json_each.value ->> '$.type'),
+                        json_each.value ->> '$.url',
+                        json_each.value ->> '$.id'
+                    FROM import_db.series as import, json_each(import.links_v2) WHERE import.state = 'active';
+                """
+        )
+        progress("importing publishers")
+        exec(
+            """
+                    INSERT INTO publishers SELECT
+                        import.id,
+                        json_each.value ->> '$.name',
+                        json_each.value ->> '$.type',
+                        json_each.value ->> '$.note'
+                    FROM import_db.series as import, json_each(import.publishers) WHERE import.state = 'active';
+                """
+        )
+
+        progress("importing relationships")
+        exec(
+            """
+                    INSERT INTO relationships SELECT
+                        import.id,
+                        UPPER(json_each.value ->> '$.chronology'),
+                        json_each.value ->> '$.is_manual',
+                        json_each.value ->> '$.note',
+                        UPPER(json_each.value ->> '$.relation_type'),
+                        json_each.value ->> '$.id'
+                    FROM import_db.series as import, json_each(import.relationships_v2) WHERE import.state = 'active';
+                """
+        )
+
+        progress("importing titles")
+        exec(
+            """
+                    INSERT INTO titles SELECT
+                        import.id,
+                        json_each.value ->> '$.title',
+                        json_each.value ->> '$.language',
+                        json_each.value ->> '$.traits',
+                        json_each.value ->> '$.is_primary',
+                        json_each.value ->> '$.note'
+                    FROM import_db.series as import, json_each(import.titles) WHERE import.state = 'active';
+                """
+        )
+
+        // The tag API and archive are separate snapshots. Skip only dangling associations.
+        progress("importing tags")
+        exec(
+            """
+                    INSERT INTO series_tags SELECT
+                        import.id,
+                        json_each.value ->> '$.id',
+                        json_each.value ->> '$.is_spoiler',
+                        json_each.value ->> '$.is_explicit',
+                        json_each.value ->> '$.implied_by_tag_ids',
+                        UPPER(json_each.value ->> '$.weight')
+                    FROM import_db.series as import, json_each(import.tags_v2)
+                    WHERE import.state = 'active'
+                      AND (json_each.value ->> '$.id') IN (SELECT id FROM main.tags);
+                """
+        )
+        check(SeriesTable.selectAll().limit(1).any() && TitlesTable.selectAll().limit(1).any()) {
+            "Refusing to publish an empty MangaBaka catalog"
+        }
+        progress("creating search index")
+        exec(
+            """
+                CREATE VIRTUAL TABLE titles_fts USING fts5
+                (
+                    id,
+                    title,
+                    type,
+                    tokenize = 'trigram'
+                );
+            """.trimIndent()
+        )
+
+        exec(
+            """
+                INSERT INTO titles_fts
+                SELECT t.id, t.title, s.type
+                FROM titles as t
+                         LEFT JOIN series as s on t.id = s.id;
+            """.trimIndent()
+        )
+        currentCoroutineContext().ensureActive()
+        val metadata = MangaBakaImportMetadata(Clock.System.now(), checksum)
+        ImportMetadataTable.upsert {
+            it[ImportMetadataTable.key] = "download_date"
+            it[ImportMetadataTable.value] = metadata.timestamp.toString()
+        }
+        ImportMetadataTable.upsert {
+            it[ImportMetadataTable.key] = "checksum"
+            it[ImportMetadataTable.value] = metadata.checksum
         }
     }
 }

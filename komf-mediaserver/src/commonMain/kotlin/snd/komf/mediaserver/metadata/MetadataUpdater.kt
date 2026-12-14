@@ -80,16 +80,12 @@ class MetadataUpdater(
 
         val replacePoster = replaceGrayscaleSeriesCovers && hasGrayscalePoster(series)
         val newThumbnail = if (uploadSeriesCovers || replacePoster) metadata.thumbnail else null
-        val thumbnailId = replaceSeriesThumbnail(series.id, newThumbnail, forceSelect = replacePoster)
-
-        if (thumbnailId == null) {
-            seriesThumbnailsRepository.delete(series.id)
-        } else {
-            seriesThumbnailsRepository.save(
-                seriesId = series.id,
-                thumbnailId = thumbnailId,
-            )
-        }
+        if (newThumbnail == null) return
+        val thumbnailId = replaceSeriesThumbnail(series.id, newThumbnail, forceSelect = replacePoster) ?: return
+        seriesThumbnailsRepository.save(
+            seriesId = series.id,
+            thumbnailId = thumbnailId,
+        )
     }
 
     private suspend fun updateBookMetadata(
@@ -136,41 +132,35 @@ class MetadataUpdater(
         val newThumbnail = if (uploadBookCovers) {
             metadata?.thumbnail ?: if (fallbackUseSeriesCoverForBook && uploadSeriesCovers) seriesMeta.thumbnail else null
         } else null
-        val thumbnailId = replaceBookThumbnail(book.id, newThumbnail)
-
-        if (thumbnailId == null) {
-            bookThumbnailsRepository.delete(book.id)
-        } else {
-            bookThumbnailsRepository.save(
-                seriesId = book.seriesId,
-                bookId = book.id,
-                thumbnailId = thumbnailId,
-            )
-        }
+        if (newThumbnail == null) return
+        val thumbnailId = replaceBookThumbnail(book.id, newThumbnail) ?: return
+        bookThumbnailsRepository.save(
+            seriesId = book.seriesId,
+            bookId = book.id,
+            thumbnailId = thumbnailId,
+        )
     }
 
-    private suspend fun replaceBookThumbnail(bookId: MediaServerBookId, thumbnail: Image?): MediaServerThumbnailId? {
+    private suspend fun replaceBookThumbnail(
+        bookId: MediaServerBookId,
+        thumbnail: Image?,
+        reset: Boolean = false,
+    ): MediaServerThumbnailId? {
         val existingMatch = bookThumbnailsRepository.findFor(bookId)
         val thumbnails = mediaServerClient.getBookThumbnails(bookId)
 
         val selectThumbnail = overrideExistingCovers ||
                 thumbnails.all { it.type == "GENERATED" || it.id == existingMatch?.thumbnailId }
 
-        val uploadedThumbnail = thumbnail?.let {
+        return updateThumbnail(existingMatch?.thumbnailId, thumbnail, reset, upload = {
             mediaServerClient.uploadBookThumbnail(
                 bookId = bookId,
-                thumbnail = thumbnail,
+                thumbnail = it,
                 selected = selectThumbnail
-            )
-        }
-
-        existingMatch?.thumbnailId?.let { thumb ->
-            if (thumbnails.any { it.id == thumb }) {
-                mediaServerClient.deleteBookThumbnail(bookId, thumb)
-            }
-        }
-
-        return uploadedThumbnail?.id
+            )?.id
+        }, delete = { thumb ->
+            if (thumbnails.any { it.id == thumb }) mediaServerClient.deleteBookThumbnail(bookId, thumb)
+        })
     }
 
     /**
@@ -196,28 +186,23 @@ class MetadataUpdater(
         seriesId: MediaServerSeriesId,
         thumbnail: Image?,
         forceSelect: Boolean = false,
+        reset: Boolean = false,
     ): MediaServerThumbnailId? {
         val matchedSeries = seriesThumbnailsRepository.findFor(seriesId)
         val thumbnails = mediaServerClient.getSeriesThumbnails(seriesId)
 
-        val selectThumbnail = forceSelect || overrideExistingCovers || thumbnails.isEmpty()
+        val selectThumbnail = forceSelect || overrideExistingCovers || thumbnails.all { it.id == matchedSeries?.thumbnailId }
 
-        val uploadedThumbnail = thumbnail?.let {
+        return updateThumbnail(matchedSeries?.thumbnailId, thumbnail, reset, upload = {
             mediaServerClient.uploadSeriesThumbnail(
                 seriesId = seriesId,
-                thumbnail = thumbnail,
+                thumbnail = it,
                 selected = selectThumbnail,
                 lock = lockCovers,
-            )
-        }
-
-        matchedSeries?.thumbnailId?.let { thumb ->
-            if (thumbnails.any { it.id == thumb }) {
-                mediaServerClient.deleteSeriesThumbnail(seriesId, thumb)
-            }
-        }
-
-        return uploadedThumbnail?.id
+            )?.id
+        }, delete = { thumb ->
+            if (thumbnails.any { it.id == thumb }) mediaServerClient.deleteSeriesThumbnail(seriesId, thumb)
+        })
     }
 
     private suspend fun resetSeriesMetadata(series: MediaServerSeries, removeComicInfo: Boolean) {
@@ -230,14 +215,14 @@ class MetadataUpdater(
                 resetBookMetadata(book, index + 1)
             }
 
-        replaceSeriesThumbnail(series.id, null)
+        replaceSeriesThumbnail(series.id, null, reset = true)
         seriesThumbnailsRepository.delete(series.id)
     }
 
     private suspend fun resetBookMetadata(book: MediaServerBook, sortNumber: Int?) {
         mediaServerClient.resetBookMetadata(book.id, book.name, sortNumber)
 
-        replaceBookThumbnail(book.id, null)
+        replaceBookThumbnail(book.id, null, reset = true)
         bookThumbnailsRepository.delete(book.id)
     }
 
@@ -256,4 +241,15 @@ class MetadataUpdater(
             ?: if (bookMetadata.any { it.value != null }) null
             else books.firstOrNull()?.id
     }
+}
+internal suspend fun updateThumbnail(
+    previous: MediaServerThumbnailId?,
+    image: Image?,
+    reset: Boolean,
+    upload: suspend (Image) -> MediaServerThumbnailId?,
+    delete: suspend (MediaServerThumbnailId) -> Unit,
+): MediaServerThumbnailId? {
+    val replacement = if (reset) null else image?.let { upload(it) } ?: return null
+    if (previous != null && previous != replacement) delete(previous)
+    return replacement
 }
