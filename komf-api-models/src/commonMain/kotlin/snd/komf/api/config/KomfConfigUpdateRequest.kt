@@ -178,6 +178,12 @@ class MangaBakaConfigUpdateRequest(
     val authorRoles: PatchValue<Collection<KomfAuthorRole>> = PatchValue.Unset,
     val artistRoles: PatchValue<Collection<KomfAuthorRole>> = PatchValue.Unset,
     val mode: PatchValue<MangaBakaMode> = PatchValue.Unset,
+    val volumeMetadata: PatchValue<Boolean> = PatchValue.Unset,
+    val volumeLanguage: PatchValue<String> = PatchValue.Unset,
+    val volumeMedium: PatchValue<String> = PatchValue.Unset,
+    val coverLanguages: PatchValue<List<String>> = PatchValue.Unset,
+    val fetchMissingDetails: PatchValue<Boolean> = PatchValue.Unset,
+    val bookMetadata: PatchValue<BookMetadataConfigUpdateRequest> = PatchValue.Unset,
 )
 
 @Serializable

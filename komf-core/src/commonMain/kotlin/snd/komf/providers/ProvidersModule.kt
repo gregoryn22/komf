@@ -43,6 +43,7 @@ import snd.komf.providers.mangabaka.MangaBakaDataSource
 import snd.komf.providers.mangabaka.MangaBakaDbDataSource
 import snd.komf.providers.mangabaka.MangaBakaMetadataMapper
 import snd.komf.providers.mangabaka.MangaBakaMetadataProvider
+import snd.komf.providers.mangabaka.MangaBakaDetails
 import snd.komf.providers.mangadex.MangaDexClient
 import snd.komf.providers.mangadex.MangaDexMetadataMapper
 import snd.komf.providers.mangadex.MangaDexMetadataProvider
@@ -227,6 +228,7 @@ class ProvidersModule(
         }
     }
 
+    private val volumeCache = mangaBakaRepository?.volumeCache
     val mangaBakaDbDataSource = mangaBakaRepository?.let { MangaBakaDbDataSource(it) }
 
     private val webtoonsClient = WebtoonsClient(
@@ -648,8 +650,14 @@ class ProvidersModule(
                 artistRoles = config.artistRoles,
             ),
             nameMatcher = config.nameMatchingMode?.let { nameSimilarityMatcher(it) } ?: defaultNameMatcher,
-            coverFetchClient = if (config.seriesMetadata.thumbnail) coverFetchClient else null,
-            mediaType = config.mediaType
+            coverFetchClient = if (config.seriesMetadata.thumbnail || (config.volumeMetadata && config.bookMetadata.thumbnail))
+                coverFetchClient else null,
+            mediaType = config.mediaType,
+            config = config,
+            details = MangaBakaDetails(
+                mangaBakaApiClient.takeIf { config.mode == MangaBakaMode.API || config.fetchMissingDetails },
+                volumeCache
+            )
         )
     }
 

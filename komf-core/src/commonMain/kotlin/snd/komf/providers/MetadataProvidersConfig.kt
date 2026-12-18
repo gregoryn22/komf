@@ -72,6 +72,12 @@ data class MangaBakaConfig(
     val artistRoles: Collection<AuthorRole> = listOf(PENCILLER, INKER, COLORIST, LETTERER, COVER),
 
     val mode: MangaBakaMode = MangaBakaMode.API,
+    val volumeMetadata: Boolean = false,
+    val volumeLanguage: String = "en",
+    val volumeMedium: String = "digital",
+    val coverLanguages: List<String> = emptyList(),
+    val fetchMissingDetails: Boolean = false,
+    val bookMetadata: BookMetadataConfig = BookMetadataConfig(),
 )
 
 @Serializable

@@ -31,7 +31,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class MangaBakaMatchingTest {
-    private data class Row(val id: Int, val title: String, val year: Int, val type: String = "manga") {
+    internal data class Row(val id: Int, val title: String, val year: Int, val type: String = "manga") {
         val titles = """[{"language":"en","title":"$title","traits":[],"is_primary":true},
             {"language":"ja-Latn","title":"Romaji $id","traits":[],"is_primary":false}]"""
         fun json(): String {

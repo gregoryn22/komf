@@ -190,6 +190,7 @@ data class MangaBakaPublishedDate(
 
 @Serializable
 data class MangaBakaCover(
+    @SerialName("url_template") val urlTemplate: String? = null,
     val raw: MangaBakaCoverRaw? = null,
     val x150: MangaBakaCoverDpi? = null,
     val x250: MangaBakaCoverDpi? = null,

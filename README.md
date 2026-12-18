@@ -293,12 +293,45 @@ metadataProviders:
       # Datasource used for metadata retrieval. DATABASE mode will only work if MangaBaka database is installed
       # API or DATABASE 
       mode: API
+      # Optional MangaBaka volume and cover settings
+      volumeMetadata: false
+      volumeLanguage: en
+      volumeMedium: digital
+      coverLanguages: []
+      fetchMissingDetails: false
 
 server:
   port: 8085 # or env:KOMF_SERVER_PORT
 
 logLevel: INFO # or env:KOMF_LOG_LEVEL
 ```
+
+## MangaBaka volumes and alternate covers
+
+Set `volumeMetadata: true` with `seriesMetadata.books` enabled to use MangaBaka's beta
+works data. An existing ISBN-13 takes priority over the filename. You can also paste an
+ISBN-13 in manual search. Komf checks the checksum and series ID and skips books with
+unmatched or ambiguous ISBNs. Without an ISBN, an explicit volume number such as `v01`
+must match a single edition in the configured language and medium. Choose `digital` or
+`paperback` to match your library. Chapter numbers and multi-volume ranges are skipped.
+
+Volume data can include subtitle, summary, number, release date, ISBN, links and cover.
+Use the provider's `bookMetadata` field settings to disable individual fields. Coverage varies
+by series and edition. Existing metadata locks and cover upload settings still apply.
+
+For automatic posters, set `coverLanguages: [en, original]` to try English volume 1,
+then volume 1 in the original language, then the default poster. An empty list keeps the
+usual poster. For manual selection, paste `https://mangabaka.org/1995#covers=en` into
+Komf search, or use `https://mangabaka.org/1995#covers=en/2` for volume 2 only.
+These fragments are Komf search options. Identifying a result saves the image choice
+with the manual match. The regular series URL restores default selection.
+
+API mode saves work records, ISBN lookups and cover URLs in SQLite for seven days.
+Database mode uses saved details even after expiry. The installed v1 catalog alone
+does not include works or alternate covers. To populate or refresh those details on demand
+in database mode, set `fetchMissingDetails: true`. This allows MangaBaka API requests for
+those details while keeping series search local. Switching it off retains the cache.
+Catalog refreshes preserve this data. Downloading the image bytes still requires network access.
 
 ## Metadata update config for a library
 

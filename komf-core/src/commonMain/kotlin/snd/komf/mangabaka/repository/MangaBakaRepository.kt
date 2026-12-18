@@ -69,6 +69,7 @@ import snd.komf.util.ftsPhrase
 import kotlin.time.Instant
 
 class MangaBakaRepository(private val database: Database) {
+    val volumeCache = MangaBakaVolumeCache(database)
 
     fun link(komgaId: KomgaSeriesId, mangaBakaId: MangaBakaSeriesId) {
         transaction(database) {

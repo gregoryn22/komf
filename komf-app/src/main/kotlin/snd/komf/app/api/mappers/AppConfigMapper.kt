@@ -243,6 +243,12 @@ class AppConfigMapper {
             authorRoles = config.authorRoles.map { it.fromAuthorRole() },
             artistRoles = config.artistRoles.map { it.fromAuthorRole() },
             seriesMetadata = toDto(config.seriesMetadata),
+            volumeMetadata = config.volumeMetadata,
+            volumeLanguage = config.volumeLanguage,
+            volumeMedium = config.volumeMedium,
+            coverLanguages = config.coverLanguages,
+            fetchMissingDetails = config.fetchMissingDetails,
+            bookMetadata = toDto(config.bookMetadata),
             mode = MangaBakaMode.valueOf(config.mode.name)
         )
     }

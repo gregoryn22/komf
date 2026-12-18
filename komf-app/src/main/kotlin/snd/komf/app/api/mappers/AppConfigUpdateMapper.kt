@@ -238,6 +238,13 @@ class AppConfigUpdateMapper {
                 is PatchValue.Some -> mode.value.toNameMatchingMode()
                 PatchValue.Unset -> config.nameMatchingMode
             },
+            volumeMetadata = patch.volumeMetadata.getOrNull() ?: config.volumeMetadata,
+            volumeLanguage = patch.volumeLanguage.getOrNull() ?: config.volumeLanguage,
+            volumeMedium = patch.volumeMedium.getOrNull() ?: config.volumeMedium,
+            coverLanguages = patch.coverLanguages.getOrNull() ?: config.coverLanguages,
+            fetchMissingDetails = patch.fetchMissingDetails.getOrNull() ?: config.fetchMissingDetails,
+            bookMetadata = patch.bookMetadata.getOrNull()?.let { bookMetadataConfig(config.bookMetadata, it) }
+                ?: config.bookMetadata,
             mode = patch.mode.getOrNull()?.toMangaBakaMode() ?: config.mode
         )
     }

@@ -13,6 +13,8 @@ import snd.komf.mangabaka.model.MangaBakaSeriesState
 import snd.komf.mangabaka.model.MangaBakaSourceId
 import snd.komf.providers.mangabaka.normalizedTitle
 import snd.komf.mangabaka.model.MangaBakaContentRating
+import snd.komf.mangabaka.model.MangaBakaImage
+import snd.komf.mangabaka.model.MangaBakaWork
 import snd.komf.mangabaka.model.MangaBakaResponse
 import snd.komf.mangabaka.model.MangaBakaSearchResponse
 import snd.komf.mangabaka.model.MangaBakaSeries
@@ -93,6 +95,33 @@ class MangaBakaApiClient(private val ktor: HttpClient) : MangaBakaDataSource {
         val ids = matches.filter { row -> row.titles.any { normalizedTitle(it.title) == key } }
             .map { it.id }.distinct()
         return ids.map { getSeries(it) }
+    }
+
+    suspend fun works(id: MangaBakaSeriesId) =
+        pages<MangaBakaWork>("series/$id/works").filter { it.seriesId == id }
+
+    suspend fun byIsbn(isbn: String) =
+        ktor.get("$baseUrl/v1/works/identifiers") { parameter("identifier", isbn) }
+            .body<MangaBakaResponse<List<MangaBakaWork>>>().data.filter { it.isbn == isbn }
+
+    suspend fun images(id: MangaBakaSeriesId, language: String) =
+        pages<MangaBakaImage>("series/$id/images", language).filter { it.seriesId == id }
+
+    private suspend inline fun <reified T> pages(path: String, language: String? = null): List<T> {
+        val rows = mutableListOf<T>()
+        var page = 1
+        do {
+            val response = ktor.get("$baseUrl/v1/$path") {
+                parameter("page", page++)
+                parameter("limit", 50)
+                if (language != null) {
+                    parameter("language", language)
+                    parameter("type", "volume")
+                }
+            }.body<MangaBakaResponse<List<T>>>()
+            rows.addAll(response.data)
+        } while (response.pagination?.next != null && response.data.isNotEmpty() && page <= 100)
+        return rows
     }
 
     suspend fun getTags(

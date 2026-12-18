@@ -30,6 +30,7 @@ import snd.komf.mediaserver.model.MediaServerLibraryId
 import snd.komf.mediaserver.model.MediaServerSeries
 import snd.komf.mediaserver.model.MediaServerSeriesId
 import snd.komf.mediaserver.model.SeriesAndBookMetadata
+import snd.komf.mangabaka.model.isbn13
 import snd.komf.model.BookMetadata
 import snd.komf.model.BookQualifier
 import snd.komf.model.BookRange
@@ -44,6 +45,7 @@ import snd.komf.model.SeriesSearchResult
 import snd.komf.model.WebLink
 import snd.komf.providers.CoreProviders
 import snd.komf.providers.MetadataProvider
+import snd.komf.providers.mangabaka.MangaBakaMetadataProvider
 import snd.komf.providers.ProvidersModule
 import snd.komf.util.BookNameParser
 import snd.komf.mediaserver.metadata.sanitizeTitle
@@ -281,7 +283,15 @@ class MetadataService(
         bookEdition: String?,
         eventFlow: MutableSharedFlow<MetadataJobEvent>,
     ): Map<MediaServerBook, BookMetadata?> {
-        val metadataMatch = associateBookMetadata(books, seriesMeta.books, bookEdition)
+        val metadataMatch = if (provider is MangaBakaMetadataProvider) {
+            books.associateWith { book ->
+                // Chapter and episode numbers are not volume numbers, even for webtoon libraries.
+                val volume = BookNameParser.getVolumes(book.name)
+                    ?: if (libraryType == MediaType.NOVEL && BookNameParser.getChapters(book.name) == null)
+                        BookNameParser.getBookNumber(book.name) else null
+                provider.matchVolume(seriesMeta.id, book.metadata.isbn, volume, bookEdition)
+            }
+        } else associateBookMetadata(books, seriesMeta.books, bookEdition)
 
         val fetchSize = metadataMatch.filterValues { it != null }.size
         var progress = 1
@@ -428,7 +438,9 @@ class MetadataService(
         val releaseYear = series.metadata.releaseYear?.let { if (it == 0) null else it }
 
         return MatchQuery(
-            searchTitle, releaseYear, BookQualifier(firstBook.name, range, cover), series.url, links
+            searchTitle, releaseYear, BookQualifier(firstBook.name, range, cover,
+                isbn13(firstBook.metadata.isbn) ?: books.firstNotNullOfOrNull { isbn13(it.metadata.isbn) }),
+            series.url, links
         )
     }
 

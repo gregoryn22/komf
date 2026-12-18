@@ -11,5 +11,6 @@ data class MatchQuery(
 data class BookQualifier(
     val name: String,
     val number: BookRange,
-    val cover: Image?
+    val cover: Image?,
+    val isbn: String? = null,
 )

@@ -210,9 +210,13 @@ data class MangaBakaConfigDto(
     override val authorRoles: Collection<KomfAuthorRole>,
     override val artistRoles: Collection<KomfAuthorRole>,
     val mode: MangaBakaMode,
-) : ProviderConf {
-    override val bookMetadata: BookMetadataConfigDto? = null
-}
+    val volumeMetadata: Boolean = false,
+    val volumeLanguage: String = "en",
+    val volumeMedium: String = "digital",
+    val coverLanguages: List<String> = emptyList(),
+    val fetchMissingDetails: Boolean = false,
+    override val bookMetadata: BookMetadataConfigDto? = null,
+) : ProviderConf
 
 @Serializable
 data class SeriesMetadataConfigDto(
