@@ -41,6 +41,7 @@ import snd.komf.model.ProviderSeriesId
 import snd.komf.model.ProviderSeriesMetadata
 import snd.komf.model.SeriesBook
 import snd.komf.model.SeriesSearchResult
+import snd.komf.model.WebLink
 import snd.komf.providers.CoreProviders
 import snd.komf.providers.MetadataProvider
 import snd.komf.providers.ProvidersModule
@@ -246,14 +247,15 @@ class MetadataService(
         searchTitles: Collection<String>,
         provider: MetadataProvider,
         bookEdition: String?,
-        eventFlow: MutableSharedFlow<MetadataJobEvent>
+        eventFlow: MutableSharedFlow<MetadataJobEvent>,
+        links: Collection<WebLink> = series.metadata.links
     ): SeriesAndBookMetadata? {
         for (searchTitle in searchTitles) {
             logger.info { "searching \"$searchTitle\" using ${provider.providerName()}" }
 
             eventFlow.emit(ProviderSeriesEvent(provider.providerName()))
             val result = try {
-                provider.matchSeriesMetadata(createMatchQuery(searchTitle, series, books))
+                provider.matchSeriesMetadata(createMatchQuery(searchTitle, series, books, links))
             } catch (e: YenPressEmptySeriesException) {
                 logger.debug { "YenPress has no books for series, skipping provider" }
                 return null
@@ -374,7 +376,8 @@ class MetadataService(
                             searchTitles = searchTitles,
                             provider = provider,
                             bookEdition = edition,
-                            eventFlow = eventFlow
+                            eventFlow = eventFlow,
+                            links = series.metadata.links + metadata.seriesMetadata.links
                         ).also {
                             eventFlow.emit(ProviderCompletedEvent(provider.providerName()))
                         }
@@ -415,7 +418,8 @@ class MetadataService(
     private suspend fun createMatchQuery(
         searchTitle: String,
         series: MediaServerSeries,
-        books: Collection<MediaServerBook>
+        books: Collection<MediaServerBook>,
+        links: Collection<WebLink>
     ): MatchQuery {
         val (firstBook, range) = books.sortedBy { it.number }.map { book ->
             book to (BookNameParser.getVolumes(book.name) ?: BookRange(book.number))
@@ -423,7 +427,9 @@ class MetadataService(
         val cover = mediaServerClient.getBookThumbnail(firstBook.id)
         val releaseYear = series.metadata.releaseYear?.let { if (it == 0) null else it }
 
-        return MatchQuery(searchTitle, releaseYear, BookQualifier(firstBook.name, range, cover), series.url)
+        return MatchQuery(
+            searchTitle, releaseYear, BookQualifier(firstBook.name, range, cover), series.url, links
+        )
     }
 
     private suspend fun getSeriesMetadata(

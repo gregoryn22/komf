@@ -5,7 +5,7 @@ import snd.komf.mangabaka.model.MangaBakaSeriesId
 // matches both the site's page url (https://mangabaka.org/manga/602380/Salamander)
 // and the short form komf writes into series links (https://mangabaka.org/602380)
 private val seriesUrlRegex = Regex(
-    """^(?:https?://)?(?:www\.)?mangabaka\.org/(?:manga/)?(\d+)(?:[/?#].*)?$""",
+    """^(?:https?://)?(?:www\.)?mangabaka\.org/(?:(?:manga|novel|manhwa|manhua|oel|other)/)?(\d+)(?:[/?#].*)?$""",
     RegexOption.IGNORE_CASE
 )
 

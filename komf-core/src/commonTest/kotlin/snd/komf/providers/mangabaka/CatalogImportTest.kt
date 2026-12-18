@@ -19,6 +19,28 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
+internal fun createSourceTable(stmt: java.sql.Statement) {
+    stmt.execute("""
+        CREATE TABLE series(
+            id INTEGER, type, rating, status, description, content_rating, has_anime, anime_start,
+            anime_end, is_licensed, total_chapters, final_volume, published_start_date,
+            published_start_date_is_estimated, published_end_date, published_end_date_is_estimated,
+            original_language, state, merged_with, last_updated_at, canonical_url, cover_raw_url,
+            cover_raw_size, cover_raw_width, cover_raw_height, cover_raw_format, cover_raw_blurhash,
+            cover_raw_thumbhash, cover_x350_x1, source_kitsu_id, source_kitsu_rating,
+            source_kitsu_rating_normalized, source_anilist_id, source_anilist_rating,
+            source_anilist_rating_normalized, source_shikimori_id, source_shikimori_rating,
+            source_shikimori_rating_normalized, source_anime_planet_id, source_anime_planet_rating,
+            source_anime_planet_rating_normalized, source_manga_updates_id,
+            source_manga_updates_rating, source_manga_updates_rating_normalized,
+            source_my_anime_list_id, source_my_anime_list_rating,
+            source_my_anime_list_rating_normalized, source_anime_news_network_id,
+            source_anime_news_network_rating, source_anime_news_network_rating_normalized, artists,
+            authors, links_v2, publishers, relationships_v2, titles, tags_v2
+        )
+    """)
+}
+
 class CatalogImportTest {
     @Test
     fun `verify the downloaded bytes against the archive checksum file`() {
@@ -53,25 +75,7 @@ class CatalogImportTest {
             assertEquals(null, repo.findById(MangaBakaSeriesId(1)))
             DriverManager.getConnection("jdbc:sqlite:$file").use { db ->
                 db.createStatement().use { stmt ->
-                    stmt.execute("""
-                        CREATE TABLE series(
-                            id INTEGER, type, rating, status, description, content_rating, has_anime, anime_start,
-                            anime_end, is_licensed, total_chapters, final_volume, published_start_date,
-                            published_start_date_is_estimated, published_end_date, published_end_date_is_estimated,
-                            original_language, state, merged_with, last_updated_at, canonical_url, cover_raw_url,
-                            cover_raw_size, cover_raw_width, cover_raw_height, cover_raw_format, cover_raw_blurhash,
-                            cover_raw_thumbhash, cover_x350_x1, source_kitsu_id, source_kitsu_rating,
-                            source_kitsu_rating_normalized, source_anilist_id, source_anilist_rating,
-                            source_anilist_rating_normalized, source_shikimori_id, source_shikimori_rating,
-                            source_shikimori_rating_normalized, source_anime_planet_id, source_anime_planet_rating,
-                            source_anime_planet_rating_normalized, source_manga_updates_id,
-                            source_manga_updates_rating, source_manga_updates_rating_normalized,
-                            source_my_anime_list_id, source_my_anime_list_rating,
-                            source_my_anime_list_rating_normalized, source_anime_news_network_id,
-                            source_anime_news_network_rating, source_anime_news_network_rating_normalized, artists,
-                            authors, links_v2, publishers, relationships_v2, titles, tags_v2
-                        )
-                    """)
+                    createSourceTable(stmt)
                     stmt.execute("""
                         INSERT INTO series(id,state,type,status,content_rating,has_anime,is_licensed,
                             last_updated_at,canonical_url,titles,tags_v2)

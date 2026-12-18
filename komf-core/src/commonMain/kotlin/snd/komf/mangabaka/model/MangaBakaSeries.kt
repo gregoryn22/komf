@@ -33,6 +33,7 @@ data class MangaBakaSeries(
     val isLicensed: Boolean,
     @SerialName("last_updated_at")
     val lastUpdatedAt: Instant? = null,
+    @SerialName("merged_with")
     val mergedWith: Long? = null,
     @SerialName("original_language")
     val originalLanguage: String? = null,

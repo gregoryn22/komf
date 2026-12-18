@@ -14,6 +14,7 @@ import org.sqlite.SQLiteConfig
 import org.sqlite.SQLiteDataSource
 import snd.komf.ktor.HttpRequestRateLimiter
 import snd.komf.ktor.komfUserAgent
+import snd.komf.ktor.rateLimiter
 import snd.komf.mangabaka.external.MangaBakaApiClient
 import snd.komf.mangabaka.external.MangaBakaDbDownloader
 import snd.komf.mangabaka.repository.MangaBakaRepository
@@ -42,14 +43,14 @@ class CoreModule(
     private val mangaBakaDir = workDir.resolve("mangabaka").also { it.createDirectories() }
     private val mangaBakaDatabaseFile = mangaBakaDir.resolve("mangabaka2.sqlite")
     val mangaBakaApiClient = MangaBakaApiClient(
-        ktor.config {
+        baseHttpClient.config {
             install(ContentNegotiation) {
                 json(Json { ignoreUnknownKeys = true })
             }
             install(HttpRequestRateLimiter) {
-                interval = 2.seconds
-                eventsPerInterval = 1
-                allowBurst = false
+                preconfigured = rateLimiter(3, 1.seconds)
+                val search = rateLimiter(1, 2.seconds)
+                limiterForPath = { if (it.endsWith("/series/search")) search else null }
             }
             install(HttpRequestRetry) {
                 retryIf(3) { _, response ->

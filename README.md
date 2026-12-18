@@ -38,6 +38,13 @@ Compared to upstream, this fork adds:
   `https://mangabaka.org/manga/602380/Salamander`) into the manual search to get that exact
   series as the MangaBaka result, bypassing name matching. Identifying from it is remembered for
   future automatic matches like any other manual pick.
+- **MangaBaka matching in API and DATABASE modes** supports manga and novel URLs, plus
+  series links from AniList, MyAnimeList, Kitsu (numeric IDs), Anime-Planet and MangaUpdates
+  (short codes). Paste a link in manual search to see all matching records. Automatic matching
+  uses existing series links first, respects library type, and uses publication year to break
+  title ties. Unresolved ties are left for manual identification. API mode tries MangaBaka's
+  beta title matcher before falling back to v1 search. Database mode searches the installed
+  catalog locally. The next catalog refresh adds indexes for faster provider ID lookups.
 
 ## Overview
 Komga and Kavita Metadata Fetcher is a tool that fetches metadata and thumbnails for your digital comic book library.\

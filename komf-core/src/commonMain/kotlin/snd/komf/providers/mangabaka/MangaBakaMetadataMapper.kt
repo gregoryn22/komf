@@ -60,7 +60,7 @@ class MangaBakaMetadataMapper(
             title.traits.any { it == NATIVE } && !title.language.endsWith("-Latn")
         }
         val titles = allTitles.sortedByDescending { it.isPrimary }.map { title ->
-            val romanized = title.title.endsWith("-Latn")
+            val romanized = title.language.endsWith("-Latn")
             SeriesTitle(
                 name = title.title,
                 type = when {

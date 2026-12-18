@@ -11,6 +11,8 @@ import io.ktor.http.contentType
 import snd.komf.mangabaka.model.MangaBakaSeries
 import snd.komf.mangabaka.model.MangaBakaSeriesId
 import snd.komf.mangabaka.model.MangaBakaType
+import snd.komf.mangabaka.model.MangaBakaSeriesState
+import snd.komf.mangabaka.model.MangaBakaSourceId
 import snd.komf.model.Image
 import snd.komf.model.MatchQuery
 import snd.komf.model.MediaType
@@ -25,6 +27,9 @@ import snd.komf.util.NameSimilarityMatcher
 import kotlin.time.Duration.Companion.minutes
 
 private val logger = KotlinLogging.logger {}
+
+private val separators = Regex("""[\s\p{Pd}:：]+""")
+internal fun normalizedTitle(title: String) = title.trim().lowercase().replace(separators, " ")
 
 class MangaBakaMetadataProvider(
     private val dataSource: MangaBakaDataSource,
@@ -77,6 +82,14 @@ class MangaBakaMetadataProvider(
     ): Collection<SeriesSearchResult> {
         parseMangaBakaSeriesUrl(seriesName)?.let { return searchById(it) }
 
+        MangaBakaSourceId.parse(seriesName)?.let { source ->
+            return dataSource.bySource(source).filter { it.state == MangaBakaSeriesState.ACTIVE }
+                .distinctBy { it.id }.take(limit).map {
+                    cache.put(it.id, it)
+                    metadataMapper.toSeriesSearchResult(it)
+                }
+        }
+
         val results = dataSource.search(
             title = seriesName,
             types = typeIncludes,
@@ -106,20 +119,58 @@ class MangaBakaMetadataProvider(
     }
 
     override suspend fun matchSeriesMetadata(matchQuery: MatchQuery): ProviderSeriesMetadata? {
-        val seriesName = matchQuery.seriesName
-        val searchResults = dataSource.search(
-            title = seriesName.take(400),
-            types = typeIncludes,
-            typesNot = typeExcludes
-        )
-        searchResults.forEach { cache.put(it.id, it) }
+        val series = identify(matchQuery) ?: return null
+        cache.put(series.id, series)
+        return metadataMapper.toSeriesMetadata(series, fetchCover(series))
+    }
 
-        val match = searchResults.firstOrNull { series ->
-            val titles = series.titles?.map { it.title } ?: emptyList()
-            nameMatcher.matches(seriesName, titles)
+    private fun eligible(series: MangaBakaSeries) =
+        series.state == MangaBakaSeriesState.ACTIVE &&
+            typeIncludes?.contains(series.type) != false && typeExcludes?.contains(series.type) != true
+
+    private suspend fun identify(query: MatchQuery): MangaBakaSeries? {
+        val name = query.seriesName.trim()
+        val links = listOf(name) + query.seriesLinks.map { it.url }
+        val ids = links.mapNotNull(::parseMangaBakaSeriesUrl).distinct()
+        if (ids.isNotEmpty()) {
+            return ids.singleOrNull()?.let { findSeries(it) }?.takeIf(::eligible)
         }
 
-        return match?.let { series -> metadataMapper.toSeriesMetadata(series, fetchCover(series)) }
+        // A source can point to several editions. Independent links must agree.
+        var linked: List<MangaBakaSeries>? = null
+        for (source in links.mapNotNull(MangaBakaSourceId::parse).distinct()) {
+            val rows = dataSource.bySource(source).distinctBy { it.id }
+            if (rows.isEmpty()) continue
+            val candidates = rows.filter(::eligible)
+            linked = linked?.filter { row -> candidates.any { it.id == row.id } } ?: candidates
+            if (linked.isEmpty()) return null
+        }
+        linked?.let { return it.singleOrNull() ?: bestMatch(query, it) }
+        if (name.isBlank() || MangaBakaSourceId.parse(name) != null) return null
+
+        val title = name.take(400)
+        val matches = dataSource.match(title, typeIncludes, typeExcludes).filter(::eligible)
+        val key = normalizedTitle(name)
+        val exact = matches.filter { row -> row.titles.orEmpty().any { normalizedTitle(it.title) == key } }
+        if (exact.isNotEmpty()) return bestMatch(query, exact)
+        val fallback = dataSource.fuzzySearch(title, typeIncludes, typeExcludes)
+        return bestMatch(query, (matches + fallback).filter(::eligible))
+    }
+
+    private fun bestMatch(query: MatchQuery, rows: List<MangaBakaSeries>): MangaBakaSeries? {
+        val name = query.seriesName.trim()
+        val ranked = rows.distinctBy { it.id }.mapNotNull { row ->
+            val distance = row.titles.orEmpty().mapNotNull { alias ->
+                if (nameMatcher.exactOnly || name.length <= 3) nameMatcher.distanceIfMatched(name, alias.title)
+                else nameMatcher.distanceIfMatched(normalizedTitle(name), normalizedTitle(alias.title))
+            }.minOrNull() ?: return@mapNotNull null
+            row to distance
+        }
+        val best = ranked.minOfOrNull { it.second } ?: return null
+        val tied = ranked.filter { it.second == best }.map { it.first }
+        return tied.singleOrNull() ?: query.startYear?.let { year ->
+            tied.singleOrNull { it.published?.startDate?.year == year }
+        }
     }
 
     private suspend fun fetchCover(series: MangaBakaSeries): Image? {

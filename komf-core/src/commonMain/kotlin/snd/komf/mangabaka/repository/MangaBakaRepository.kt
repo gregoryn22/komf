@@ -63,6 +63,8 @@ import snd.komf.mangabaka.repository.tables.SeriesTagsTable
 import snd.komf.mangabaka.repository.tables.TagsTable
 import snd.komf.mangabaka.repository.tables.TitlesTable
 import snd.komf.model.KomgaSeriesId
+import snd.komf.mangabaka.model.MangaBakaSourceId
+import snd.komf.mangabaka.model.MangaBakaSourceSite
 import snd.komf.util.ftsPhrase
 import kotlin.time.Instant
 
@@ -130,24 +132,49 @@ class MangaBakaRepository(private val database: Database) {
         }
     }
 
+    fun bySource(source: MangaBakaSourceId): List<MangaBakaSeries> = transaction(database) {
+        val id = source.id
+        SeriesTable.selectAll().where {
+            when (source.site) {
+                MangaBakaSourceSite.ANILIST -> SeriesTable.sourceAniListId eq id.toInt()
+                MangaBakaSourceSite.MAL -> SeriesTable.sourceMyAnimeListId eq id.toInt()
+                MangaBakaSourceSite.KITSU -> SeriesTable.sourceKitsuId eq id.toInt()
+                MangaBakaSourceSite.ANIME_PLANET -> SeriesTable.sourceAnimePlanetId eq id
+                MangaBakaSourceSite.MANGA_UPDATES -> SeriesTable.sourceMangaUpdatesId eq id
+            }
+        }.mapToBakaModel()
+    }
+
     fun search(
         title: String,
         types: List<MangaBakaType>? = null,
-        typesNot: List<MangaBakaType>? = null
+        typesNot: List<MangaBakaType>? = null,
+        fuzzy: Boolean = false
     ): List<MangaBakaSeries> {
         return transaction(database) {
+            // The trigram tokenizer cannot match one- or two-character titles.
+            if (title.codePointCount(0, title.length) < 3) {
+                val ids = TitlesTable.select(TitlesTable.seriesId).where { TitlesTable.title eq title }
+                    .map { MangaBakaSeriesId(it[TitlesTable.seriesId]) }
+                return@transaction findAll(ids).filter {
+                    types?.contains(it.type) != false && typesNot?.contains(it.type) != true
+                }
+            }
+            val query = if (fuzzy) {
+                title.windowed(3).distinct().take(32).joinToString(" OR ") { ftsPhrase(it) }
+            } else ftsPhrase(title)
             var ftsStatement: JdbcPreparedStatementApi? = null
             var result: JdbcResult? = null
             try {
                 val sqlString = buildString {
-                    append("SELECT id FROM titles_fts WHERE title MATCH ?")
+                    append("SELECT DISTINCT id FROM titles_fts WHERE title MATCH ?")
                     types?.joinToString(", ") { "?" }?.let { append(" AND type IN ($it)") }
                     typesNot?.joinToString(", ") { "?" }?.let { append(" AND type NOT IN ($it)") }
                     append(" ORDER BY rank LIMIT 24")
                 }
 
                 ftsStatement = connection.prepareStatement(sqlString, false)
-                ftsStatement.set(1, ftsPhrase(title), TextColumnType())
+                ftsStatement.set(1, query, TextColumnType())
                 var statementCurrentIndex = 1
                 types?.forEach { value ->
                     statementCurrentIndex += 1

@@ -11,17 +11,22 @@ class NameSimilarityMatcher private constructor(private val mode: NameMatchingMo
         return namesToMatch.any { matches(name, it) }
     }
 
-    fun matches(name: String, nameToMatch: String): Boolean {
-        return if (mode == EXACT || name.length in 1..3) name == nameToMatch
-        else {
-            val distance = levenshtein(name.uppercase(), nameToMatch.uppercase())
-            val distanceThreshold = when (name.length) {
-                in 4..6 -> 1
-                in 7..9 -> 2
-                else -> 3
-            }
-            return distance <= distanceThreshold
+    fun matches(name: String, nameToMatch: String): Boolean = distanceIfMatched(name, nameToMatch) != null
+
+    internal val exactOnly get() = mode == EXACT
+
+    internal fun distanceIfMatched(name: String, nameToMatch: String): Int? {
+        if (name == nameToMatch) return 0
+        if (exactOnly || name.length in 1..3) return null
+        val threshold = when (name.length) {
+            in 4..6 -> 1
+            in 7..9 -> 2
+            else -> 3
         }
+        val left = name.uppercase()
+        val right = nameToMatch.uppercase()
+        if (kotlin.math.abs(left.length - right.length) > threshold) return null
+        return levenshtein(left, right).takeIf { it <= threshold }
     }
 
     companion object {

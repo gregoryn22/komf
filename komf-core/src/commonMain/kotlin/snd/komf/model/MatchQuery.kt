@@ -5,6 +5,7 @@ data class MatchQuery(
     val startYear: Int?,
     val bookQualifier: BookQualifier?,
     val seriesFolder: String?,
+    val seriesLinks: Collection<WebLink> = emptyList(),
 )
 
 data class BookQualifier(
