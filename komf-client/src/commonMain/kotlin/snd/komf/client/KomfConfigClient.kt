@@ -4,6 +4,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.request.get
 import io.ktor.client.request.patch
+import io.ktor.client.request.parameter
 import io.ktor.client.request.preparePost
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsChannel
@@ -39,10 +40,14 @@ class KomfConfigClient(
         }
     }
 
-    fun updateMangaBakaDb(): Flow<DownloadProgress> {
+    fun updateMangaBakaDb(): Flow<DownloadProgress> = updateMangaBakaDb(null)
+
+    fun updateMangaBakaDb(version: Int?): Flow<DownloadProgress> {
         return flow {
             runCatching {
-                ktor.preparePost("api/update-manga-baka-db").execute { response ->
+                ktor.preparePost("api/update-manga-baka-db") {
+                    version?.let { parameter("version", it) }
+                }.execute { response ->
                     streamProgressEvents(response.bodyAsChannel())
                 }
             }.onFailure {

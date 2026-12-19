@@ -321,7 +321,12 @@ class MangaBakaRepository(private val database: Database) {
     }
 
     private fun selectRelationships(seriesIds: List<Long>): Map<Long, List<MangaBakaRelationship>> {
-        return RelationshipsTable.selectAll()
+        // Pre-upgrade snapshots have no target column until their next successful refresh.
+        val hasTarget = transaction(database) {
+            exec("SELECT 1 FROM pragma_table_info('relationships') WHERE name = 'to_series_id'") { it.next() } == true
+        }
+        val columns = RelationshipsTable.columns.filter { hasTarget || it != RelationshipsTable.targetId }
+        return RelationshipsTable.select(columns)
             .where { RelationshipsTable.seriesId.inList(seriesIds) }
             .groupBy({ it[RelationshipsTable.seriesId] }, { it.toBakaRelationship() })
     }
@@ -395,7 +400,7 @@ class MangaBakaRepository(private val database: Database) {
             isManual = this[RelationshipsTable.isManual],
             note = this[RelationshipsTable.note],
             relationType = MangaBakaRelationType.valueOf(this[RelationshipsTable.relationType]),
-            toSeriesId = MangaBakaSeriesId(this[RelationshipsTable.seriesId])
+            toSeriesId = MangaBakaSeriesId(getOrNull(RelationshipsTable.targetId) ?: this[RelationshipsTable.seriesId])
         )
     }
 

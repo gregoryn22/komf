@@ -306,6 +306,30 @@ server:
 logLevel: INFO # or env:KOMF_LOG_LEVEL
 ```
 
+## MangaBaka database versions
+
+Komf reads existing `mangabaka2.sqlite` files without a new download. Fresh installations
+and v1 catalogs keep using v1 until you select v2. The catalog is shared across libraries.
+
+| Refresh request | Effect |
+| --- | --- |
+| `POST /api/update-manga-baka-db?version=2` | Import the latest [MangaBaka v2 dump](https://mangabaka.org/developers/dumps). |
+| `POST /api/update-manga-baka-db` | Refresh the last successfully imported version. |
+| `POST /api/update-manga-baka-db?version=1` | Import the latest v1 catalog and resume v1 refreshes. |
+
+In the Kotlin client, collect the flow returned by `updateMangaBakaDb(version = 2)`.
+Wait for the final success or error event before switching versions.
+
+The v2 importer supports schema 2.0. It checks ZIP size, SHA-256, schema, series count
+and title coverage. Komf replaces the catalog, search index and version preference in
+one transaction. A failed import leaves the previous snapshot readable. Both directions
+retain saved Komga links and the separate volume and ISBN cache. Allow several GB of
+free space for the archive, extracted database and SQLite writes during refresh.
+
+V2 includes tags and volume cover URLs. Komf can select covers locally, then fetch
+image bytes from the CDN. Switching back to v1 removes the v2-only cover index.
+Komf keeps the v2 data license and terms in the `catalog_legal` table.
+
 ## MangaBaka volumes and alternate covers
 
 Set `volumeMetadata: true` with `seriesMetadata.books` enabled to use MangaBaka's beta
@@ -327,8 +351,8 @@ These fragments are Komf search options. Identifying a result saves the image ch
 with the manual match. The regular series URL restores default selection.
 
 API mode saves work records, ISBN lookups and cover URLs in SQLite for seven days.
-Database mode uses saved details even after expiry. The installed v1 catalog alone
-does not include works or alternate covers. To populate or refresh those details on demand
+Database mode uses saved details even after expiry. Neither dump includes ISBN or
+work records, and v1 also lacks alternate covers. To populate missing details on demand
 in database mode, set `fetchMissingDetails: true`. This allows MangaBaka API requests for
 those details while keeping series search local. Switching it off retains the cache.
 Catalog refreshes preserve this data. Downloading the image bytes still requires network access.

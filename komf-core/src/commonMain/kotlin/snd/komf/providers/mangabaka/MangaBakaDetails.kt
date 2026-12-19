@@ -19,6 +19,7 @@ private val logger = KotlinLogging.logger {}
 class MangaBakaDetails(
     private val api: MangaBakaApiClient?,
     private val store: MangaBakaVolumeCache?,
+    private val preferCatalog: Boolean = api == null,
 ) {
     private val works = Cache.Builder<MangaBakaSeriesId, List<MangaBakaWork>>()
         .maximumCacheSize(100).expireAfterWrite(30.minutes).build()
@@ -34,7 +35,10 @@ class MangaBakaDetails(
     suspend fun images(id: MangaBakaSeriesId, language: String): List<MangaBakaImage> {
         val key = "images/$id/$language"
         return images.get(key) {
-            cached<MangaBakaImage>(key) { images(id, language) }
+            val local = if (preferCatalog) optional {
+                store?.catalogImages(id, language)?.let { Json.decodeFromString<List<MangaBakaImage>>(it) }
+            } else null
+            (local ?: cached<MangaBakaImage>(key) { images(id, language) })
                 .filter { it.seriesId == id && it.language == language && it.type == "volume" }
         }
     }

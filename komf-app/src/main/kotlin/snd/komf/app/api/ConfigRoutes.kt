@@ -94,6 +94,12 @@ class ConfigRoutes(
 
     private fun Route.updateMangaBakaDB() {
         post("/update-manga-baka-db") {
+            val version = when (call.request.queryParameters["version"]) {
+                null -> null
+                "1" -> 1
+                "2" -> 2
+                else -> return@post call.respond(HttpStatusCode.BadRequest, KomfErrorResponse("Expected version 1 or 2"))
+            }
             val downloader = mangaBakaDownloader.first()
 
             call.respondBytesWriter(contentType = ContentType("application", "jsonl")) {
@@ -112,7 +118,7 @@ class ConfigRoutes(
 
                     launch {
                         try {
-                            downloader.launchDownload().transformWhile { event ->
+                            downloader.launchDownload(version).transformWhile { event ->
                                 emit(event)
                                 event is ProgressEvent
                             }.collect { event ->
@@ -138,8 +144,6 @@ class ConfigRoutes(
                     }
                 }
             }
-
-            call.respond(HttpStatusCode.OK)
         }
     }
 

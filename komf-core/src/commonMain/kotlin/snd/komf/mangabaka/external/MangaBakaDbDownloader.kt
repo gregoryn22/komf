@@ -17,6 +17,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.io.readByteArray
@@ -25,6 +26,7 @@ import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
 import org.apache.commons.io.IOUtils
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.jdbc.Database
+import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
 import org.jetbrains.exposed.v1.jdbc.SchemaUtils
 import org.jetbrains.exposed.v1.jdbc.SchemaUtils.sortTablesByReferences
 import org.jetbrains.exposed.v1.jdbc.batchInsert
@@ -53,6 +55,7 @@ import java.nio.file.Path
 import java.security.DigestOutputStream
 import java.security.MessageDigest
 import java.util.HexFormat
+import java.util.zip.ZipFile
 import kotlin.io.path.absolutePathString
 import kotlin.io.path.deleteIfExists
 import kotlin.io.path.inputStream
@@ -71,7 +74,7 @@ class MangaBakaDbDownloader(
 ) {
     private val databaseUrl = "https://api.mangabaka.org/v1/database/series.sqlite.tar.gz"
     private val checksumUrl = "https://api.mangabaka.org/v1/database/series.sqlite.tar.gz.sha1"
-    private val databaseArchiveFile: Path = workDir.resolve("series.sqlite.tar.gz")
+    private val databaseArchiveFile: Path = workDir.resolve("series.download")
     private val databaseImportFile: Path = workDir.resolve("series.sqlite")
 
     private val progressFlow = MutableSharedFlow<DownloadProgress>(
@@ -82,34 +85,47 @@ class MangaBakaDbDownloader(
     private val downloadMutex = Mutex()
     private val downloadScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
+    fun launchDownload(): Flow<DownloadProgress> = launchDownload(null)
+
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun launchDownload(): Flow<DownloadProgress> {
+    fun launchDownload(version: Int?): Flow<DownloadProgress> {
+        require(version == null || version in 1..2)
         if (downloadMutex.tryLock()) {
             progressFlow.resetReplayCache()
-            downloadScope.launch { doDownload(lockedMutex = downloadMutex) }
+            downloadScope.launch { doDownload(version, downloadMutex) }
+        } else if (version != null) {
+            return flowOf(DownloadProgress.ErrorEvent("A MangaBaka refresh is already running. Retry after it finishes."))
         }
 
         return progressFlow
     }
 
-    private suspend fun doDownload(lockedMutex: Mutex) {
+    private suspend fun doDownload(version: Int?, lockedMutex: Mutex) {
         try {
-            progressFlow.emit(ProgressEvent(0, 0, checksumUrl))
-
-            val oldChecksum = getDbMetadata()?.checksum
-            val newChecksum = ktor.get(checksumUrl).bodyAsText().trim()
-            if (oldChecksum == newChecksum) {
+            // Existing installations stay on v1 until an explicit, successful v2 import.
+            val selected = version ?: transaction(mangaBakaDatabase) {
+                ImportMetadataTable.selectAll().where { ImportMetadataTable.key eq "catalog_version" }
+                    .firstOrNull()?.get(ImportMetadataTable.value)?.toInt()
+            } ?: 1
+            val manifest = if (selected == 2) "$v2Directory/manifest.json" else checksumUrl
+            progressFlow.emit(ProgressEvent(0, 0, manifest))
+            val body = ktor.get(manifest).bodyAsText()
+            val archive = if (selected == 2) latestArchive(body) else CatalogArchive(databaseUrl, body.trim())
+            if (getDbMetadata()?.checksum == archive.checksum) {
                 progressFlow.emit(FinishedEvent)
                 return
             }
 
             databaseArchiveFile.deleteIfExists()
 
-            downloadDatabaseArchive(newChecksum)
-            extractDatabaseFile()
-            progressFlow.emit(ProgressEvent(0, 0, "downloading tags"))
-            importCatalog(mangaBakaDatabase, databaseImportFile, mangaBakaApi.getTags(), newChecksum) {
-                progressFlow.emit(ProgressEvent(0, 0, it))
+            downloadDatabaseArchive(archive, selected)
+            extractDatabaseFile(selected)
+            val report: suspend (String) -> Unit = { progressFlow.emit(ProgressEvent(0, 0, it)) }
+            if (selected == 2) {
+                importV2Catalog(mangaBakaDatabase, databaseImportFile, archive.checksum, checkNotNull(archive.seriesCount), report)
+            } else {
+                report("downloading tags")
+                importCatalog(mangaBakaDatabase, databaseImportFile, mangaBakaApi.getTags(), archive.checksum, report)
             }
 
             databaseArchiveFile.deleteIfExists()
@@ -129,14 +145,15 @@ class MangaBakaDbDownloader(
         }
     }
 
-    private suspend fun downloadDatabaseArchive(checksum: String) {
+    private suspend fun downloadDatabaseArchive(archive: CatalogArchive, version: Int) {
+        val databaseUrl = archive.url
         progressFlow.emit(ProgressEvent(0, 0, databaseUrl))
         ktor.prepareGet(databaseUrl).execute { response ->
             val length = response.headers["Content-Length"]?.toLong() ?: 0L
             progressFlow.emit(ProgressEvent(length, 0, databaseUrl))
             val channel = response.bodyAsChannel().counted()
 
-            val digest = MessageDigest.getInstance("SHA-1")
+            val digest = MessageDigest.getInstance(if (version == 2) "SHA-256" else "SHA-1")
             DigestOutputStream(databaseArchiveFile.outputStream().buffered(), digest).use { outputStream ->
                 while (!channel.isClosedForRead) {
                     val packet = channel.readRemaining(DOWNLOAD_BUFFER_SIZE)
@@ -147,12 +164,22 @@ class MangaBakaDbDownloader(
                 }
                 outputStream.flush()
             }
-            verifyArchiveChecksum(checksum, digest.digest())
+            check(archive.size == null || channel.totalBytesRead == archive.size) { "MangaBaka archive size mismatch" }
+            verifyArchiveChecksum(archive.checksum, digest.digest())
         }
     }
 
-    private suspend fun extractDatabaseFile() {
+    private suspend fun extractDatabaseFile(version: Int) {
         progressFlow.emit(ProgressEvent(0, 0, "extracting $databaseArchiveFile"))
+        if (version == 2) {
+            ZipFile(databaseArchiveFile.toFile()).use { zip ->
+                val entry = checkNotNull(zip.getEntry("series.sqlite")) { "Missing series.sqlite in MangaBaka zip" }
+                zip.getInputStream(entry).use { input ->
+                    databaseImportFile.outputStream().use { output -> input.copyTo(output) }
+                }
+            }
+            return
+        }
         TarArchiveInputStream(GzipCompressorInputStream(BufferedInputStream(databaseArchiveFile.inputStream())))
             .use { archiveStream ->
                 // take only first entry
@@ -194,29 +221,7 @@ internal suspend fun importCatalog(
     progress: suspend (String) -> Unit = {},
 ) {
     require(allTags.isNotEmpty()) { "Empty MangaBaka tag response" }
-    suspendTransaction(database) {
-        maxAttempts = 1
-        val source = file.absolutePathString().replace("'", "''")
-        exec("ATTACH DATABASE '$source' AS import_db")
-        val tables = sortTablesByReferences(
-            listOf(
-                ArtistsTable,
-                AuthorsTable,
-                LinksTable,
-                PublishersTable,
-                RelationshipsTable,
-                SeriesTable,
-                SeriesTagsTable,
-                TagsTable,
-                TitlesTable
-            )
-        ).toTypedArray()
-        progress("preparing catalog")
-        exec("DROP TABLE IF EXISTS main.titles_fts")
-        tables.reversed().forEach { exec("DROP TABLE IF EXISTS main.${it.tableName}") }
-        execInBatch(SchemaUtils.createStatements(*tables))
-        exec("CREATE TABLE IF NOT EXISTS series_redirects (id INTEGER PRIMARY KEY, target INTEGER NOT NULL)")
-        exec("DELETE FROM series_redirects")
+    replaceCatalog(database, file, checksum, 1, progress) {
         exec(
             """INSERT INTO series_redirects SELECT id, merged_with FROM import_db.series
                WHERE merged_with IS NOT NULL AND state != 'active'"""
@@ -345,7 +350,8 @@ internal suspend fun importCatalog(
                         json_each.value ->> '$.is_manual',
                         json_each.value ->> '$.note',
                         UPPER(json_each.value ->> '$.relation_type'),
-                        json_each.value ->> '$.id'
+                        json_each.value ->> '$.id',
+                        json_each.value ->> '$.to_series_id'
                     FROM import_db.series as import, json_each(import.relationships_v2) WHERE import.state = 'active';
                 """
         )
@@ -380,6 +386,47 @@ internal suspend fun importCatalog(
                       AND (json_each.value ->> '$.id') IN (SELECT id FROM main.tags);
                 """
         )
+    }
+}
+
+internal suspend fun replaceCatalog(
+    database: Database,
+    file: Path,
+    checksum: String,
+    version: Int,
+    progress: suspend (String) -> Unit,
+    populate: suspend JdbcTransaction.() -> Unit,
+) {
+    suspendTransaction(database) {
+        maxAttempts = 1
+        val source = file.absolutePathString().replace("'", "''")
+        exec("ATTACH DATABASE '$source' AS import_db")
+        val tables = sortTablesByReferences(
+            listOf(
+                ArtistsTable,
+                AuthorsTable,
+                LinksTable,
+                PublishersTable,
+                RelationshipsTable,
+                SeriesTable,
+                SeriesTagsTable,
+                TagsTable,
+                TitlesTable
+            )
+        ).toTypedArray()
+        progress("preparing catalog")
+        exec("DROP TABLE IF EXISTS main.titles_fts")
+        exec("DROP TABLE IF EXISTS main.catalog_images")
+        exec("DROP TABLE IF EXISTS main.catalog_legal")
+        tables.reversed().forEach { exec("DROP TABLE IF EXISTS main.${it.tableName}") }
+        execInBatch(SchemaUtils.createStatements(*tables))
+        exec("CREATE TABLE IF NOT EXISTS series_redirects (id INTEGER PRIMARY KEY, target INTEGER NOT NULL)")
+        exec("DELETE FROM series_redirects")
+        populate()
+        ImportMetadataTable.upsert {
+            it[ImportMetadataTable.key] = "catalog_version"
+            it[ImportMetadataTable.value] = version.toString()
+        }
         check(SeriesTable.selectAll().limit(1).any() && TitlesTable.selectAll().limit(1).any()) {
             "Refusing to publish an empty MangaBaka catalog"
         }

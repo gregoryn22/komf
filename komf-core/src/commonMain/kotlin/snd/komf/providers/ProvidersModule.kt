@@ -656,7 +656,8 @@ class ProvidersModule(
             config = config,
             details = MangaBakaDetails(
                 mangaBakaApiClient.takeIf { config.mode == MangaBakaMode.API || config.fetchMissingDetails },
-                volumeCache
+                volumeCache,
+                preferCatalog = config.mode == MangaBakaMode.DATABASE
             )
         )
     }

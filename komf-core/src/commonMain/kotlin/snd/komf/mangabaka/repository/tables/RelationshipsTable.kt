@@ -10,5 +10,6 @@ object RelationshipsTable : Table("relationships") {
     val relationType = text("relation_type")
 
     val idUnused = text("id_unused")
+    val targetId = long("to_series_id").nullable()
 
 }
